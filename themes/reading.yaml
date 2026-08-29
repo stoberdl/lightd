@@ -1,0 +1,11 @@
+name: Reading
+description: Auto-generated from the keyword 'reading'. Covers 14/15 scene-capable
+  devices.
+brightness: 85
+match:
+- Reading
+fallback:
+  kelvin: 4000
+exclude:
+  Aroma Diffuser Pro: not a light; runs dry if switched on without water
+  Scenic DreamView: would hijack the lights and override every scene
