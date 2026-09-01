@@ -1,0 +1,118 @@
+# Home Assistant package for the Govee scene service.
+#
+# Drop this in  /config/packages/lightd.yaml  and add to configuration.yaml:
+#
+#     homeassistant:
+#       packages: !include_dir_named packages
+#
+# Why this exists: Home Assistant can switch Govee lights on and off and set
+# plain colours, but it cannot set Govee's built-in *scenes* - there are 1,340
+# of them across these devices and they are the reason the lights look good.
+# lightd owns scenes and themes; Home Assistant owns everything else and does
+# the cross-device automation. This file is the seam between them.
+
+# Put the token in /config/secrets.yaml as:  lightd_token: "..."
+rest_command:
+  lightd_theme:
+    url: "http://192.168.1.69:8787/themes/{{ theme }}/apply?verify=true"
+    method: POST
+    headers:
+      Authorization: !secret lightd_auth
+      X-Actor: "homeassistant"
+    timeout: 120
+
+  lightd_daycycle:
+    url: "http://192.168.1.69:8787/daycycle/apply?verify=true"
+    method: POST
+    headers:
+      Authorization: !secret lightd_auth
+      X-Actor: "homeassistant"
+    timeout: 120
+
+  lightd_device:
+    url: "http://192.168.1.69:8787/devices/{{ device | urlencode }}/command"
+    method: POST
+    headers:
+      Authorization: !secret lightd_auth
+      X-Actor: "homeassistant"
+      Content-Type: "application/json"
+    payload: '{"action": "{{ action }}", "value": {{ value }} }'
+    timeout: 60
+
+  lightd_scene:
+    url: "http://192.168.1.69:8787/devices/{{ device | urlencode }}/command"
+    method: POST
+    headers:
+      Authorization: !secret lightd_auth
+      X-Actor: "homeassistant"
+      Content-Type: "application/json"
+    payload: '{"action": "scene", "value": "{{ scene }}"}'
+    timeout: 60
+
+# What lightd is currently doing, so it is visible on a dashboard rather than
+# being an invisible second brain fighting Home Assistant for the lights.
+rest:
+  - resource: "http://192.168.1.69:8787/daycycle/now"
+    scan_interval: 300
+    headers:
+      Authorization: !secret lightd_auth
+      X-Actor: "homeassistant"
+    sensor:
+      - name: "Lightd band"
+        value_template: "{{ value_json.band }}"
+        json_attributes:
+          - theme
+          - brightness
+          - pool
+          - "off"
+
+  - resource: "http://192.168.1.69:8787/quiet"
+    scan_interval: 300
+    headers:
+      Authorization: !secret lightd_auth
+      X-Actor: "homeassistant"
+    binary_sensor:
+      - name: "Lightd quiet hours"
+        value_template: "{{ value_json.active }}"
+        json_attributes:
+          - from
+          - to
+          - max_brightness
+
+# A dropdown of themes, so the dashboard can offer them without hardcoding.
+input_select:
+  lightd_theme:
+    name: Light theme
+    options:
+      - aurora
+      - bluesky
+      - christmas
+      - cozy
+      - desert
+      - fall
+      - fire
+      - forest
+      - halloween
+      - ocean
+      - party
+      - rainbow
+      - reading
+      - romantic
+      - snow
+      - starry
+      - sunset
+    initial: fall
+    icon: mdi:palette
+
+automation:
+  - alias: "Apply the selected light theme"
+    description: >
+      Applying from the dashboard dropdown. lightd clamps this itself overnight,
+      so there is no need to guard it here.
+    trigger:
+      - platform: state
+        entity_id: input_select.lightd_theme
+    action:
+      - service: rest_command.lightd_theme
+        data:
+          theme: "{{ states('input_select.lightd_theme') }}"
