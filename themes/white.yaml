@@ -1,0 +1,12 @@
+name: White
+description: 'Plain working light. No scenes by design - a scene is the thing you
+  are trying to get rid of when you press this. 4000K is neutral: not the yellow of
+  the evening bands, not the blue of the cool ones. Reaches every light, scene-capable
+  or not.'
+brightness: 100
+match: []
+fallback:
+  kelvin: 4000
+exclude:
+  Aroma Diffuser Pro: not a light; runs dry if switched on without water
+  Scenic DreamView: would hijack the lights and override every scene

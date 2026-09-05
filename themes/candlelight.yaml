@@ -1,0 +1,12 @@
+name: Candlelight
+description: 'One scene, everywhere that owns it - 13 of 15 scene-capable lights do.
+  The rest sit at 2000K, which is the same warmth without the flicker. Full brightness
+  on purpose: this is the quick button, not the wind-down (that is cozy, at 35%).'
+brightness: 100
+match:
+- Candlelight
+fallback:
+  kelvin: 2000
+exclude:
+  Aroma Diffuser Pro: not a light; runs dry if switched on without water
+  Scenic DreamView: would hijack the lights and override every scene
