@@ -1,0 +1,241 @@
+"""Direct Bluetooth LE control for Govee lights.
+
+Reaches devices the Platform API cannot see at all - Govee's cloud only returns
+Wi-Fi devices, so Bluetooth-only lights are invisible to it. Needs no API key,
+no internet and no LAN API toggle; only radio range.
+
+Frame format - fixed 20 bytes on characteristic ...2b11:
+
+    byte  0     0x33 to set, 0xAA to query
+    byte  1     command id
+    bytes 2-18  payload, zero padded
+    byte 19     XOR of bytes 0..18
+
+Devices report state back on characteristic ...2b10 using the same layout, which
+is how every command below was verified rather than assumed.
+
+VERIFIED on H617A (Govee_H617A_0001), by device readback:
+    power           0x01 <00|01>                    confirmed
+    brightness      0x04 <0-255>                    confirmed, 5/5 values
+    colour temp     0x05 0x0A <K hi> <K lo>         confirmed, 3/3 values
+
+NOT WORKING on that model:
+    RGB colour      the device reports colour mode 0x15 and silently ignores
+                    every write to it. Power, brightness and colour temperature
+                    all apply, so the transport is fine - mode 0x15 most likely
+                    needs the authentication handshake newer firmware expects.
+    The H6022 lamps ignore writes entirely, including power and brightness.
+"""
+
+import asyncio
+import json
+import time
+from pathlib import Path
+
+from bleak import BleakClient
+
+ROOT = Path(__file__).resolve().parent.parent
+STORE = ROOT / "data" / "ble_asserted.json"
+
+CTL_UUID = "00010203-0405-0607-0809-0a0b0c0d2b11"
+STATUS_UUID = "00010203-0405-0607-0809-0a0b0c0d2b10"
+
+CMD_POWER = 0x01
+CMD_BRIGHTNESS = 0x04
+CMD_COLOR = 0x05
+
+MODE_RGB = 0x15      # present on the device but rejects writes
+MODE_KELVIN = 0x0A   # verified working
+
+SET, QUERY = 0x33, 0xAA
+
+
+def frame(head: int, cmd: int, *payload: int) -> bytes:
+    if len(payload) > 17:
+        raise ValueError("payload too long for a 20-byte Govee frame")
+    f = bytearray(20)
+    f[0], f[1] = head, cmd
+    for i, b in enumerate(payload):
+        f[2 + i] = b & 0xFF
+    checksum = 0
+    for b in f[:19]:
+        checksum ^= b
+    f[19] = checksum
+    return bytes(f)
+
+
+# A light that is off, asleep or out of range costs a full connection timeout,
+# and Bluetooth work is serial because there is one radio. Two dead devices at
+# the old 25s timeout made a theme apply take longer than everything else put
+# together. Fail fast instead, and stop retrying a device that just failed.
+CONNECT_TIMEOUT = 8.0
+FAILURE_COOLDOWN = 120.0
+
+_recent_failures: dict[str, float] = {}
+
+
+def recently_failed(address: str) -> bool:
+    until = _recent_failures.get(address, 0)
+    return time.time() < until
+
+
+def note_failure(address: str):
+    _recent_failures[address] = time.time() + FAILURE_COOLDOWN
+
+
+def note_success(address: str):
+    _recent_failures.pop(address, None)
+
+
+# ------------------------------------------------------- the physical switch
+# These strips have an inline power switch on the controller, downstream of the
+# radio. With it off the controller still has mains power: it advertises, takes
+# a connection, accepts every command and reports power:True on readback, while
+# the LEDs are dark. `power` here means "the controller is on", and there is no
+# way to see the physical switch over Bluetooth at all.
+#
+# The consequence that IS fixable is what happens when the switch is thrown back
+# on. A physical power cycle wipes the strip's state and it returns at the
+# firmware default below, throwing away whatever theme was running - so the
+# light comes back bright, cold and wrong, hours after anyone chose that.
+#
+# So the last state lightd asserted on each strip is remembered, and a slow
+# watcher puts it back when it sees the default return. Narrowly: only when the
+# readback is EXACTLY the power-on default and that is not what we asked for.
+# Anything else is someone making a choice, and gets left alone.
+DEFAULT_ON = {"power": True, "brightness_pct": 100, "kelvin": 4000}
+
+# One radio, and a connection takes seconds. Applies and the watcher must never
+# reach for it at the same time, or both pay a timeout and one of them loses.
+radio = asyncio.Lock()
+
+_asserted: dict[str, dict] = {}
+_asserted_loaded = False
+
+
+def _load_asserted():
+    global _asserted, _asserted_loaded
+    if _asserted_loaded:
+        return
+    _asserted_loaded = True
+    try:
+        _asserted = json.loads(STORE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        _asserted = {}
+
+
+def note_asserted(address: str, state: dict):
+    """Remember what lightd last told this strip to look like.
+
+    Persisted, because a lightd restart does not change what a strip is
+    running - and losing this would mean the watcher restores nothing after
+    the one event most likely to coincide with a restart, a power cut.
+    """
+    _load_asserted()
+    _asserted[address] = {k: v for k, v in state.items() if v is not None}
+    try:
+        STORE.parent.mkdir(parents=True, exist_ok=True)
+        STORE.write_text(json.dumps(_asserted, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def asserted(address: str) -> dict | None:
+    _load_asserted()
+    return _asserted.get(address)
+
+
+# The last few restores, so "why did that light change on its own" has an
+# answer without turning on debug logging. In memory only; this is a diagnostic,
+# not a record.
+_restores: list[dict] = []
+
+
+def note_restored(device: str, want: dict, after: dict):
+    _restores.insert(0, {
+        "device": device,
+        "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "restored": {k: want.get(k) for k in ("brightness_pct", "kelvin", "theme")},
+        "readback": after,
+        "why": "came back at the power-on default after losing power",
+    })
+    del _restores[8:]
+
+
+def summary() -> dict:
+    _load_asserted()
+    return {
+        "asserted": _asserted,
+        "recent_restores": _restores,
+        "power_on_default": DEFAULT_ON,
+        "note": "power:True from a readback means the CONTROLLER is on. These "
+                "strips have an inline physical switch downstream of the radio "
+                "that lightd cannot see.",
+    }
+
+
+def looks_default(state: dict) -> bool:
+    """Is this the state a strip comes back at after losing power?"""
+    return (bool(state.get("power")) is True
+            and state.get("brightness_pct") == DEFAULT_ON["brightness_pct"]
+            and state.get("kelvin") == DEFAULT_ON["kelvin"])
+
+
+class GoveeBLE:
+    """One connection to one light. Use as an async context manager."""
+
+    def __init__(self, address: str, timeout: float = CONNECT_TIMEOUT):
+        self.address = address
+        self._timeout = timeout
+        self._client: BleakClient | None = None
+        self._replies: list[bytes] = []
+
+    async def __aenter__(self):
+        self._client = BleakClient(self.address, timeout=self._timeout)
+        await self._client.connect()
+        try:
+            await self._client.start_notify(
+                STATUS_UUID, lambda _, d: self._replies.append(bytes(d))
+            )
+        except Exception:
+            pass  # some models never report; commands still apply
+        return self
+
+    async def __aexit__(self, *exc):
+        if self._client and self._client.is_connected:
+            await self._client.disconnect()
+
+    async def _send(self, f: bytes):
+        await self._client.write_gatt_char(CTL_UUID, f, response=False)
+        await asyncio.sleep(0.3)   # back-to-back frames get dropped
+
+    async def query(self, cmd: int) -> bytes | None:
+        """Ask the device for its current state. Returns the raw reply frame."""
+        self._replies.clear()
+        await self._client.write_gatt_char(CTL_UUID, frame(QUERY, cmd), response=False)
+        await asyncio.sleep(0.9)
+        return next(
+            (r for r in self._replies if r[0] == QUERY and r[1] == cmd), None
+        )
+
+    async def power(self, on: bool):
+        await self._send(frame(SET, CMD_POWER, 0x01 if on else 0x00))
+
+    async def brightness(self, pct: int):
+        """pct is 0-100, scaled to the 0-255 range the firmware uses."""
+        await self._send(frame(SET, CMD_BRIGHTNESS, round(pct * 255 / 100)))
+
+    async def kelvin(self, k: int):
+        await self._send(frame(SET, CMD_COLOR, MODE_KELVIN, (k >> 8) & 0xFF, k & 0xFF))
+
+    async def state(self) -> dict:
+        out = {}
+        if (r := await self.query(CMD_POWER)):
+            out["power"] = bool(r[2])
+        if (r := await self.query(CMD_BRIGHTNESS)):
+            out["brightness_pct"] = round(r[2] * 100 / 255)
+        if (r := await self.query(CMD_COLOR)):
+            out["color_mode"] = r[2]
+            if r[2] == MODE_KELVIN:
+                out["kelvin"] = (r[3] << 8) | r[4]
+        return out
