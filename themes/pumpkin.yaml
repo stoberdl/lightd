@@ -1,0 +1,14 @@
+name: Pumpkin
+description: Flat pumpkin orange everywhere, RGB 255,140,0. No scene matching - solid
+  color on every device that supports RGB, warm 2700K fallback for the ones that dont.
+brightness: 100
+match: []
+fallback:
+  color:
+  - 255
+  - 140
+  - 0
+  kelvin: 2700
+exclude:
+  Aroma Diffuser Pro: not a light; runs dry if switched on without water
+  Scenic DreamView: would hijack the lights and override every scene
