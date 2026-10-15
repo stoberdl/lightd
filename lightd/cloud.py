@@ -107,7 +107,25 @@ class Govee:
 def load_catalog():
     devices = json.loads((DATA / "devices.json").read_text(encoding="utf-8"))
     scenes = json.loads((DATA / "scenes.json").read_text(encoding="utf-8"))
-    return devices, scenes
+    return devices, with_ble_scenes(scenes)
+
+def with_ble_scenes(scenes: dict) -> dict:
+    """The cloud catalogue plus the Bluetooth strips' own scene library.
+
+    The cloud cannot see the BLE strips, so they never appear in scenes.json;
+    their scenes live in data/ble_scenes.json and are merged in wherever the
+    catalogue is read, so themes and name lookups treat them like any other
+    device. A BLE scene's value is {"ble_code", "param"}, not {"id","paramId"}.
+    """
+    try:
+        extra = json.loads((DATA / "ble_scenes.json").read_text(encoding="utf-8"))
+    except Exception:
+        return scenes
+    out = dict(scenes)
+    for k, v in extra.items():
+        if not k.startswith("_"):
+            out[k] = v
+    return out
 
 
 def find_scene(scenes: dict, device_name: str, wanted: str):

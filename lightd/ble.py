@@ -57,7 +57,38 @@ MODE_RGB = 0x15      # works in the segment form; see rgb()
 MODE_KELVIN = 0x0A   # accepted, but shows green on the H617A - not used
 
 # What "warm white" looks like when it has to be sent as a colour.
-WARM_RGB = (255, 147, 41)
+WARM_RGB = (255, 120, 30)
+
+
+def _xor(b) -> int:
+    c = 0
+    for x in b:
+        c ^= x
+    return c
+
+
+def multi_packet(data: bytes, proto: int = 0xA3, header: bytes = b"\x02") -> list[bytes]:
+    first = bytearray(20)
+    first[0], first[1], first[2] = proto, 0x00, 0x01
+    first[4:4 + len(header)] = header
+    room = 15 - len(header)
+    first[4 + len(header):4 + len(header) + min(room, len(data))] = data[:room]
+    rest = data[room:]
+    chunks = [rest[i:i + 17] for i in range(0, len(rest), 17)] or [b""]
+    mids = []
+    for i, ch in enumerate(chunks[:-1], 1):
+        b = bytearray(20)
+        b[0], b[1] = proto, i
+        b[2:2 + len(ch)] = ch
+        b[19] = _xor(b[:19])
+        mids.append(bytes(b))
+    last = bytearray(20)
+    last[0], last[1] = proto, 0xFF
+    last[2:2 + len(chunks[-1])] = chunks[-1]
+    last[19] = _xor(last[:19])
+    first[3] = len(mids) + 2
+    first[19] = _xor(first[:19])
+    return [bytes(first)] + mids + [bytes(last)]
 
 
 def kelvin_rgb(k: int) -> tuple[int, int, int]:
@@ -258,8 +289,26 @@ class GoveeBLE:
                                0, 0, 0, 0, 0, 0xFF, 0x7F))
 
     async def kelvin(self, k: int):
-        # The native kelvin mode shows green on this firmware; send the colour.
-        await self.rgb(*kelvin_rgb(k))
+        r, g, bl = kelvin_rgb(k)
+        await self.rgb(r, int(g * 0.72), int(bl * 0.35))
+
+    async def scene(self, value: dict):
+        """Play one of Govee's own scenes. value is {"ble_code", "param"}.
+
+        Simple scenes are just 33 05 04 <code lo> <code hi>. Most RGBIC scenes
+        also carry effect data (scenceParam, base64), uploaded first as a
+        multi-packet a3 transfer: a3 00 01 <count> 02 <data...>, then a3 <i>
+        <17 bytes> for each middle packet, then a3 ff <rest>.
+        """
+        import base64
+        code = int(value["ble_code"])
+        param = value.get("param") or ""
+        await self.power(True)
+        if param:
+            for pkt in multi_packet(base64.b64decode(param)):
+                await self._client.write_gatt_char(CTL_UUID, pkt, response=False)
+                await asyncio.sleep(0.05)
+        await self._send(frame(SET, CMD_COLOR, 0x04, code & 0xFF, (code >> 8) & 0xFF))
 
     async def on(self, rgb: tuple | None = None):
         """Power on into a mode that actually lights. See the dark-mode trap."""

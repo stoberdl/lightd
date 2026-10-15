@@ -171,7 +171,10 @@ async def _ble_steps(steps, power_on: bool = True, theme: str = "") -> list[dict
             async with ble_mod.radio:
                 async with GoveeBLE(s.address) as light:
                     # Colour first, so power-on never lands in a dark mode.
-                    if s.action == "color":
+                    if s.action == "scene" and isinstance(s.value, dict) \
+                            and "ble_code" in s.value:
+                        await light.scene(s.value)
+                    elif s.action == "color":
                         await light.power(True)
                         await light.rgb(*[int(x) for x in s.value])
                     elif s.action == "kelvin":
@@ -187,7 +190,8 @@ async def _ble_steps(steps, power_on: bool = True, theme: str = "") -> list[dict
                 "power": True,
                 "brightness_pct": int(s.brightness) if s.brightness else None,
                 "kelvin": int(s.value) if s.action == "kelvin" else None,
-                "rgb": (list(s.value) if s.action == "color"
+                "scene": s.label if s.action == "scene" else None,
+                "rgb": (None if s.action == "scene" else list(s.value) if s.action == "color"
                         else list(ble_mod.kelvin_rgb(int(s.value))) if s.action == "kelvin"
                         else list(ble_mod.WARM_RGB)),
                 "theme": theme,

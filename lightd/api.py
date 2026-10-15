@@ -983,6 +983,26 @@ async def device_capability(device_id: str, cmd: CapabilityCommand,
     against that device's own published options rather than a hardcoded list.
     """
     dev = _find(device_id)
+    # A Bluetooth strip's scenes are Govee's own library sent over BLE, not a
+    # cloud {id, paramId}; see ble.GoveeBLE.scene and data/ble_scenes.json.
+    if "ble" in dev.get("transports", []) and cmd.instance == "lightScene" \
+            and isinstance(cmd.value, str):
+        from . import ble as ble_mod
+        found = find_scene(load_catalog()[1], dev["name"], cmd.value)
+        if not found:
+            raise HTTPException(404, {
+                "error": f"no scene named {cmd.value!r} on {dev['name']} "
+                         "(flashing scenes are deliberately left out)"})
+        if cmd.hold:
+            overrides.hold(dev["name"], why=f"set by {p.name}")
+        async with GoveeBLE(dev["address"]) as light:
+            await light.scene(found["value"])
+            state = await light.state()
+        intent.note(dev["name"], "lightScene", transport="ble", label=found["name"],
+                    rgb=None, kelvin=None)
+        ble_mod.note_asserted(dev["address"], {"power": True, "scene": found["name"]})
+        return {"ok": True, "transport": "ble", "instance": "lightScene",
+                "scene": found["name"], "state": state}
     try:
         value = caps.coerce(dev, cmd.instance, cmd.value)
     except caps.CapabilityError as e:

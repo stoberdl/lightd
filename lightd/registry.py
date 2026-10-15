@@ -29,9 +29,11 @@ BLE_ONLY = [
         "name": "Table Light",
         "sku": "H617A",
         "address": "AA:BB:CC:C1:32:F9",
-        "capabilities": ["powerSwitch", "brightness", "colorRgb", "colorTemperatureK"],
+        "capabilities": ["powerSwitch", "brightness", "colorRgb", "colorTemperatureK", "lightScene"],
         "notes": "Bluetooth only - invisible to the Govee cloud API. "
-                 "The strip under the table. Holds 1% brightness exactly. "
+                 "The strip under the table. Plays Govee's own scenes over BLE "
+                 "(data/ble_scenes.json, flashing ones removed)."
+                 "  Holds 1% brightness exactly. "
                  "Full RGB works (segment frame, verified 2026-10-15); colour "
                  "temperature is sent as RGB because its native mode shows green.",
     },
@@ -40,7 +42,7 @@ BLE_ONLY = [
         "name": "BLE Strip B",
         "sku": "H617A",
         "address": "AA:BB:CC:BF:CB:FA",
-        "capabilities": ["powerSwitch", "brightness", "colorRgb", "colorTemperatureK"],
+        "capabilities": ["powerSwitch", "brightness", "colorRgb", "colorTemperatureK", "lightScene"],
         "notes": "Bluetooth only - invisible to the Govee cloud API. "
                  "Same model as Table Light; RGB is assumed to work the same way.",
     },
@@ -260,6 +262,9 @@ def build(include_lan: bool = True) -> dict:
                              "dataType": "INTEGER",
                              "range": {"min": 0, "max": 16777215},
                              "options": [], "fields": []},
+                "lightScene": {"type": "devices.capabilities.dynamic_scene",
+                               "dataType": "STRUCT", "range": None,
+                               "options": [], "fields": []},
             },
             "ranges": {"brightness": {"min": 1, "max": 100},
                        "colorTemperatureK": {"min": 2000, "max": 9000}},
