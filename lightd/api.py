@@ -1046,7 +1046,7 @@ async def device_capability(device_id: str, cmd: CapabilityCommand,
 
 # The BLE strips predate the capability model and speak three verbs.
 _BLE_VERB = {"powerSwitch": "power", "brightness": "brightness",
-             "colorTemperatureK": "kelvin"}
+             "colorTemperatureK": "kelvin", "colorRgb": "rgb"}
 
 
 @app.post("/devices/{device_id}/command")
@@ -1128,8 +1128,23 @@ _CMD_INSTANCE = {
 
 async def _ble_command(dev, cmd):
     async with GoveeBLE(dev["address"]) as light:
+        from . import ble as ble_mod
         if cmd.action == "power":
-            await light.power(bool(cmd.value))
+            if cmd.value in (False, 0, "0", "off"):
+                await light.power(False)
+            else:
+                # Back to the colour it was last given, never into whatever
+                # dark mode the Govee app left it in.
+                last = (ble_mod.asserted(dev["address"]) or {}).get("rgb")
+                await light.on(tuple(last) if last else None)
+        elif cmd.action in ("rgb", "color"):
+            v = cmd.value
+            rgb = tuple(int(x) for x in v) if isinstance(v, (list, tuple)) \
+                else ((int(v) >> 16) & 255, (int(v) >> 8) & 255, int(v) & 255)
+            await light.power(True)
+            await light.rgb(*rgb)
+            ble_mod.note_asserted(dev["address"], {
+                **(ble_mod.asserted(dev["address"]) or {}), "power": True, "rgb": list(rgb)})
         elif cmd.action == "brightness":
             await light.brightness(int(cmd.value))
         elif cmd.action == "kelvin":

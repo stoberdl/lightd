@@ -170,17 +170,26 @@ async def _ble_steps(steps, power_on: bool = True, theme: str = "") -> list[dict
             # One radio, shared with the re-assert watcher.
             async with ble_mod.radio:
                 async with GoveeBLE(s.address) as light:
-                    await light.power(True)
+                    # Colour first, so power-on never lands in a dark mode.
+                    if s.action == "color":
+                        await light.power(True)
+                        await light.rgb(*[int(x) for x in s.value])
+                    elif s.action == "kelvin":
+                        await light.power(True)
+                        await light.kelvin(int(s.value))
+                    else:
+                        await light.on()
                     if s.brightness:
                         await light.brightness(int(s.brightness))
-                    if s.action == "kelvin":
-                        await light.kelvin(int(s.value))
                     state = await light.state()
             # Remember it, so a physical power cycle can be undone later.
             ble_mod.note_asserted(s.address, {
                 "power": True,
                 "brightness_pct": int(s.brightness) if s.brightness else None,
                 "kelvin": int(s.value) if s.action == "kelvin" else None,
+                "rgb": (list(s.value) if s.action == "color"
+                        else list(ble_mod.kelvin_rgb(int(s.value))) if s.action == "kelvin"
+                        else list(ble_mod.WARM_RGB)),
                 "theme": theme,
             })
             ble_mod.note_success(s.address)

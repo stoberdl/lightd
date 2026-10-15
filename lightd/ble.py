@@ -19,12 +19,21 @@ VERIFIED on H617A (Govee_H617A_0001), by device readback:
     brightness      0x04 <0-255>                    confirmed, 5/5 values
     colour temp     0x05 0x0A <K hi> <K lo>         confirmed, 3/3 values
 
-NOT WORKING on that model:
-    RGB colour      the device reports colour mode 0x15 and silently ignores
-                    every write to it. Power, brightness and colour temperature
-                    all apply, so the transport is fine - mode 0x15 most likely
-                    needs the authentication handshake newer firmware expects.
+The earlier
+                    "0x15 is rejected" finding was the frame, not the firmware:
+                    an RGBIC strip wants the segment form, with the trailing
+                    segment mask - without it the write is silently dropped.
+
+BROKEN on that model, so not used:
+    colour temp     the 0x0A mode is accepted and reads back, but the LEDs show
+                    GREEN at 2700K. kelvin() therefore sends the equivalent RGB.
     The H6022 lamps ignore writes entirely, including power and brightness.
+
+THE DARK-MODE TRAP: the strip remembers its last mode across power cycles.
+Left in a scene/music mode by the Govee app (colour mode 4 here), power on and
+brightness 100 read back perfectly and the strip stays dark. For months every
+"on" from lightd landed in exactly that state. So power(True) is always
+followed by a colour - see GoveeBLE.on().
 """
 
 import asyncio
@@ -44,8 +53,27 @@ CMD_POWER = 0x01
 CMD_BRIGHTNESS = 0x04
 CMD_COLOR = 0x05
 
-MODE_RGB = 0x15      # present on the device but rejects writes
-MODE_KELVIN = 0x0A   # verified working
+MODE_RGB = 0x15      # works in the segment form; see rgb()
+MODE_KELVIN = 0x0A   # accepted, but shows green on the H617A - not used
+
+# What "warm white" looks like when it has to be sent as a colour.
+WARM_RGB = (255, 147, 41)
+
+
+def kelvin_rgb(k: int) -> tuple[int, int, int]:
+    """See the code below."""
+    import math
+    t = max(1000, min(40000, int(k))) / 100.0
+    if t <= 66:
+        r = 255
+        g = 99.4708025861 * math.log(t) - 161.1195681661
+        b = 0 if t <= 19 else 138.5177312231 * math.log(t - 10) - 305.0447927307
+    else:
+        r = 329.698727446 * ((t - 60) ** -0.1332047592)
+        g = 288.1221695283 * ((t - 60) ** -0.0755148492)
+        b = 255
+    c = lambda v: int(max(0, min(255, round(v))))
+    return c(r), c(g), c(b)
 
 SET, QUERY = 0x33, 0xAA
 
@@ -225,8 +253,18 @@ class GoveeBLE:
         """pct is 0-100, scaled to the 0-255 range the firmware uses."""
         await self._send(frame(SET, CMD_BRIGHTNESS, round(pct * 255 / 100)))
 
+    async def rgb(self, r: int, g: int, b: int):
+        await self._send(frame(SET, CMD_COLOR, MODE_RGB, 0x01, r, g, b,
+                               0, 0, 0, 0, 0, 0xFF, 0x7F))
+
     async def kelvin(self, k: int):
-        await self._send(frame(SET, CMD_COLOR, MODE_KELVIN, (k >> 8) & 0xFF, k & 0xFF))
+        # The native kelvin mode shows green on this firmware; send the colour.
+        await self.rgb(*kelvin_rgb(k))
+
+    async def on(self, rgb: tuple | None = None):
+        """Power on into a mode that actually lights. See the dark-mode trap."""
+        await self.power(True)
+        await self.rgb(*(rgb or WARM_RGB))
 
     async def state(self) -> dict:
         out = {}

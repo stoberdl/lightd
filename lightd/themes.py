@@ -284,7 +284,7 @@ def resolve(theme_id: str, brightness_override: int | None = None,
                 continue
 
         # 3. fallback colour, then colour temperature
-        if "colorRgb" in caps and fallback.get("color") and transport != "ble":
+        if "colorRgb" in caps and fallback.get("color"):
             res.steps.append(Step(name, dev["sku"], transport, "color",
                                   list(fallback["color"]), bright,
                                   "no matching scene; fallback colour"))
