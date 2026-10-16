@@ -611,6 +611,14 @@ def _device_tick_targets() -> list[dict]:
             and i["status"] == "approved" and i["enabled"]]
 
 
+def _state_is(value, want) -> bool:
+    if want is None:
+        return True
+    if isinstance(want, (list, tuple, set)):
+        return value in {str(w) for w in want}
+    return value == str(want)
+
+
 async def _check_transition(key: str, auto_id: str, spec: dict, entity: str,
                             current, now: float):
     """Shared transition logic for every kind of watcher.
@@ -628,9 +636,11 @@ async def _check_transition(key: str, auto_id: str, spec: dict, entity: str,
         return
 
     if current != seen["value"]:
-        matches = ((spec.get("to") is None or current == str(spec["to"]))
-                   and (spec.get("from") is None
-                        or seen["value"] == str(spec["from"])))
+        # "to"/"from" may each be one state or a list of them. A TV that is on
+        # reports playing/paused/idle, never "on", so "TV turned on" has to be
+        # {"from": ["off","unavailable"], "to": ["on","idle","playing",...]}.
+        matches = (_state_is(current, spec.get("to"))
+                   and _state_is(seen["value"], spec.get("from")))
         _watch[key] = {"entity": entity, "value": current, "since": now,
                        "armed": matches, "previous": seen["value"]}
         seen = _watch[key]

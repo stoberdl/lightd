@@ -106,6 +106,11 @@ def note_manual(device: str, detail: str = "") -> dict | None:
 
 
 def held(device: str) -> bool:
+    # A TV's backlight belongs to the TV while it is on: DreamView is driving
+    # it, and a scheduled theme would knock it out of DreamView. See tvs.py.
+    from . import tvs
+    if tvs.holds(device):
+        return True
     with _lock:
         _load()
         entry = _holds.get(device)
