@@ -947,34 +947,6 @@ _alerts: list[dict] = []
 _alerts_at = 0.0
 
 
-def _alert_text(p: dict) -> tuple[str | None, str | None, str | None]:
-    """What an alert is actually about, in words that fit on the tile.
-
-    The event name says nothing for the catch-all products - "Special Weather
-    Statement" can be dense fog, a squall line or smoke - and the `headline`
-    field is only "issued at 9:16AM by NWS Wilmington". The forecaster's own
-    one-liner (NWSheadline) and the first sentence of the description are what
-    a person needs. Returns (what, summary, advice)."""
-    import re
-    nh = ((p.get("parameters") or {}).get("NWSheadline") or [None])[0]
-    what = None
-    if nh:
-        what = re.sub(r"\s+", " ", nh).strip(" .")
-        what = what[:1].upper() + what[1:].lower()
-
-    def first(text, cap=200):
-        if not text:
-            return None
-        t = re.sub(r"\s+", " ", text).strip()
-        m = re.search(r"\* WHAT\.\.\.(.+?)(?: \* [A-Z ]+\.\.\.|$)", t)
-        if m:
-            t = m.group(1).strip()
-        t = re.split(r"(?<=[.!])\s", t)[0].strip()
-        return t if len(t) <= cap else t[:cap - 1].rstrip() + "…"
-
-    return what, first(p.get("description")), first(p.get("instruction"))
-
-
 def alerts() -> list[dict]:
     """Active NWS alerts for home, most serious first."""
     global _alerts, _alerts_at
@@ -993,12 +965,8 @@ def alerts() -> list[dict]:
             ev = p.get("event") or ""
             if not ev:
                 continue
-            what, summary, advice = _alert_text(p)
             out.append({
                 "event": ev,
-                "what": what,
-                "summary": summary,
-                "advice": advice,
                 "severity": p.get("severity"),
                 "urgency": p.get("urgency"),
                 "until": p.get("ends") or p.get("expires"),
@@ -1130,8 +1098,7 @@ def nowcast() -> dict:
         a = act[0]
         kind = "alert"
         headline = a["event"]
-        detail = " · ".join(x for x in (a.get("what"), _until_words(a.get("until")))
-                                if x) or a.get("headline") or detail
+        detail = _until_words(a.get("until")) or a.get("headline") or detail
 
     return {
         "kind": kind, "headline": headline, "detail": detail,
