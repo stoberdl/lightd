@@ -1,0 +1,25 @@
+name: Cozy
+description: >
+  Low, warm and still - the evening wind-down look. Curated so every device
+  lands somewhere warm rather than whatever a single keyword happened to match.
+
+brightness: 35
+
+match:
+  - Candlelight
+  - Bonfire
+  - Warm
+  - Dusk
+  - Sunset Glow
+  - Fire
+
+overrides:
+  Bedroom Lamp: Candlelight
+
+fallback:
+  color: [255, 120, 40]   # plain theme colour - no flashing scenes
+  kelvin: 2000
+
+exclude:
+  Aroma Diffuser Pro: not a light; runs dry if switched on without water
+  Scenic DreamView: would hijack the lights and override every scene

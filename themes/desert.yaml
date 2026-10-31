@@ -1,0 +1,13 @@
+name: Desert
+description: Auto-generated from the keyword 'desert'. Covers 15/15 scene-capable
+  devices.
+brightness: 70
+match:
+- Desert
+- Desert B
+fallback:
+  color: [255, 150, 70]   # plain theme colour - no flashing scenes
+  kelvin: 2700
+exclude:
+  Aroma Diffuser Pro: not a light; runs dry if switched on without water
+  Scenic DreamView: would hijack the lights and override every scene

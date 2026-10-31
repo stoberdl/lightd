@@ -1,0 +1,13 @@
+name: Sunset
+description: Auto-generated from the keyword 'sunset'. Covers 15/15 scene-capable
+  devices.
+brightness: 70
+match:
+- Sunset Glow
+- Sunset
+fallback:
+  color: [255, 90, 30]   # plain theme colour - no flashing scenes
+  kelvin: 2200
+exclude:
+  Aroma Diffuser Pro: not a light; runs dry if switched on without water
+  Scenic DreamView: would hijack the lights and override every scene
