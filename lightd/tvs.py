@@ -58,8 +58,53 @@ async def _sony_power(client: httpx.AsyncClient, host: str) -> str | None:
     return "on" if status == "active" else "off"
 
 
+_last_scan: dict[str, float] = {}
+SCAN_EVERY = 60
+
+
+def _arp_ips() -> list[str]:
+    try:
+        out = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=5,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    except Exception:
+        return []
+    return [m.group(1) for line in out.splitlines()
+            if (m := re.match(r"\s*(\d+\.\d+\.\d+\.\d+)\s+[0-9a-f-]{17}\s+dynamic", line.lower()))]
+
+
+async def _is_cast(client: httpx.AsyncClient, ip: str, name: str) -> bool:
+    try:
+        r = await client.get(f"http://{ip}:8008/setup/eureka_info?params=name")
+        return r.json().get("name") == name
+    except Exception:
+        return False
+
+
+async def _find_by_cast_name(client: httpx.AsyncClient, entity: str, name: str) -> str | None:
+    import asyncio
+    import time
+    if time.time() - _last_scan.get(entity, 0) < SCAN_EVERY:
+        return None
+    _last_scan[entity] = time.time()
+
+    async def ask(ip):
+        try:
+            r = await client.get(f"http://{ip}:8008/setup/eureka_info?params=name")
+            return ip if r.json().get("name") == name else None
+        except Exception:
+            return None
+    found = await asyncio.gather(*(ask(ip) for ip in _arp_ips()))
+    return next((ip for ip in found if ip), None)
+
+
 # Last power seen per TV entity, kept by states() for the sync callers below.
 _last: dict[str, str] = {}
+
+
+# Debounced power per TV, kept by tvwatch.tick(). Holds follow this rather than
+# the raw reading, so a few seconds of Cast "off" between titles does not hand
+# the backlight to a theme that happens to fire in that gap.
+_settled: dict[str, str] = {}
 
 
 def holds(device: str) -> bool:
@@ -67,12 +112,16 @@ def holds(device: str) -> bool:
     for entity, tv in _load().items():
         if entity.startswith("_") or not isinstance(tv, dict):
             continue
-        if device in (tv.get("holds") or []) and _last.get(entity) == "on":
+        power = _settled.get(entity) or _last.get(entity)
+        if device in (tv.get("holds") or []) and power == "on":
             return True
     return False
 
 
-async def states() -> dict[str, dict]:
+CAST_ON = {"on", "playing", "paused", "buffering", "idle"}
+
+
+async def states(ha_states: dict | None = None) -> dict[str, dict]:
     """{entity: {"state": "on"|"off"}} for every configured TV."""
     cfg = _load()
     out: dict[str, dict] = {}
@@ -87,6 +136,17 @@ async def states() -> dict[str, dict]:
                 if ip and ip != tv["host"]:
                     tv["host"], changed = ip, True
                     power = await _sony_power(client, ip)
+            if power == "off" and tv.get("cast_name") \
+                    and not await _is_cast(client, tv["host"], tv["cast_name"]):
+                power = None    # something else answering at the old address
+            if power is None and tv.get("cast_name"):
+                ip = await _find_by_cast_name(client, entity, tv["cast_name"])
+                if ip and ip != tv["host"]:
+                    tv["host"], changed = ip, True
+                    power = await _sony_power(client, ip)
+            cast = (ha_states or {}).get(tv.get("cast") or "", {}).get("state")
+            if cast in CAST_ON:
+                power = "on"
             # Fully powered down (or off the network) reads as off.
             out[entity] = {"state": power or "off"}
             _last[entity] = out[entity]["state"]

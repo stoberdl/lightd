@@ -69,6 +69,10 @@ def _open_gates(steps) -> tuple[list[dict], bool]:
 
 
 def _cloud_steps(steps, power_on: bool = True, theme: str = "") -> list[dict]:
+    from . import registry
+    keep_on = registry.always_on()
+    steps = [s for s in steps
+             if not (s.device in keep_on and s.action == "power" and s.value is False)]
     results = []
     entities = ha.entity_map()      # govee device id -> HA entity, may be empty
     with Govee() as g:
@@ -259,6 +263,10 @@ async def run(res: Resolution, verify: bool = False, power_on: bool = True,
     for s in res.steps:
         dev = manifest.get(s.device)
         if not dev:
+            continue
+        from . import tvs
+        if tvs.holds(s.device):
+            skipped_held.append({"device": s.device, "why": "TV is on - DreamView"})
             continue
         if respect_holds and overrides.held(s.device):
             skipped_held.append({

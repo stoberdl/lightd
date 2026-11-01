@@ -1293,8 +1293,16 @@ async def apply_theme(theme_id: str, verify: bool = False,
 
 
 def _find(device_id: str) -> dict:
-    for d in registry.load()["devices"]:
+    devices = registry.load()["devices"]
+    for d in devices:
         if d["id"] == device_id or d["name"].lower() == device_id.lower():
+            # A plug that only feeds a Bluetooth strip stands in for the strip:
+            # "turn off the under bed lights" means the strip, never the plug.
+            fed = registry.always_on().get(d["name"])
+            if fed:
+                for s in devices:
+                    if s["name"] == fed:
+                        return s
             return d
     raise HTTPException(404, f"no device {device_id!r}")
 
@@ -1461,8 +1469,11 @@ async def _dim_lit(pct: int, only: list[str] | None = None) -> dict:
 
     dimmed, left_off, failed = [], [], []
     entities = ha.entity_map()
+    from . import tvs
 
     for d in devices:
+        if tvs.holds(d["name"]):
+            continue            # the TV is on; its lights are DreamView's
         entity = entities.get(d["id"])
         try:
             if entity:
