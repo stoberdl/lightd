@@ -669,6 +669,15 @@ async def _poll_states():
     if not states:
         return              # HA unreachable; try again next tick, fire nothing
 
+    # TVs asked directly (tv.living_room etc.) - Cast in HA is no power sensor.
+    # See tvs.py. Only when an automation is watching one, so idle ticks stay free.
+    if any(str(i["trigger"].get("entity", "")).startswith("tv.") for i in items):
+        from . import tvs
+        try:
+            states = {**states, **(await tvs.states())}
+        except Exception:
+            pass
+
     now = datetime.now(timezone.utc).timestamp()
 
     # Weather is read on the same tick rather than on its own timer. It costs

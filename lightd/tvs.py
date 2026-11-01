@@ -58,6 +58,20 @@ async def _sony_power(client: httpx.AsyncClient, host: str) -> str | None:
     return "on" if status == "active" else "off"
 
 
+# Last power seen per TV entity, kept by states() for the sync callers below.
+_last: dict[str, str] = {}
+
+
+def holds(device: str) -> bool:
+    """True while a TV that lists this device under "holds" is on."""
+    for entity, tv in _load().items():
+        if entity.startswith("_") or not isinstance(tv, dict):
+            continue
+        if device in (tv.get("holds") or []) and _last.get(entity) == "on":
+            return True
+    return False
+
+
 async def states() -> dict[str, dict]:
     """{entity: {"state": "on"|"off"}} for every configured TV."""
     cfg = _load()
@@ -75,6 +89,7 @@ async def states() -> dict[str, dict]:
                     power = await _sony_power(client, ip)
             # Fully powered down (or off the network) reads as off.
             out[entity] = {"state": power or "off"}
+            _last[entity] = out[entity]["state"]
     if changed:
         CONFIG.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     return out
