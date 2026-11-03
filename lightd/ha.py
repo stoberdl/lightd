@@ -20,8 +20,10 @@ from pathlib import Path
 
 import httpx
 
+import os
 ROOT = Path(__file__).resolve().parent.parent
-TOKEN_FILE = ROOT / "secrets" / "ha.token"
+TOKEN_FILE = (ROOT / "secrets" / "ha.token" if os.name == "nt"
+              else Path.home() / ".config" / "lightd" / "ha.token")
 
 # Home Assistant is a VM on this host with a DHCP lease, and the lease moves.
 # It was hardcoded to .73; the lease became .71 and every HA call in the whole

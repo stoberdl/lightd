@@ -19,6 +19,7 @@ owner to sign the command itself, which a chat relay cannot do.
 
 import base64
 import json
+import os
 import time
 from pathlib import Path
 from threading import Lock
@@ -26,7 +27,8 @@ from threading import Lock
 import pyotp
 
 ROOT = Path(__file__).resolve().parent.parent
-SECRET_FILE = ROOT / "secrets" / "totp.key"
+SECRET_FILE = (ROOT / "secrets" / "totp.key" if os.name == "nt"
+               else Path.home() / ".config" / "lightd" / "totp.key")
 USED_FILE = ROOT / "config" / "totp_used.json"
 
 # A code is valid for its own 30s step plus one step either side, to tolerate
@@ -88,7 +90,11 @@ def enroll(account: str = "lightd", issuer: str = "Apartment Lights") -> dict:
     """Create a new TOTP secret. Replaces any existing one."""
     secret = pyotp.random_base32()
     SECRET_FILE.parent.mkdir(parents=True, exist_ok=True)
-    SECRET_FILE.write_bytes(_dpapi_protect(secret.encode()))
+    if os.name == "nt":
+        SECRET_FILE.write_bytes(_dpapi_protect(secret.encode()))
+    else:
+        SECRET_FILE.touch(mode=0o600)
+        SECRET_FILE.write_text(secret)
     uri = pyotp.TOTP(secret).provisioning_uri(name=account, issuer_name=issuer)
     return {"secret": secret, "uri": uri}
 
@@ -96,6 +102,8 @@ def enroll(account: str = "lightd", issuer: str = "Apartment Lights") -> dict:
 def _secret() -> str:
     if not SECRET_FILE.exists():
         raise FileNotFoundError("no TOTP secret enrolled; run scripts/setup_totp.py")
+    if os.name != "nt":
+        return SECRET_FILE.read_text().strip()
     return _dpapi_unprotect(SECRET_FILE.read_bytes()).decode()
 
 

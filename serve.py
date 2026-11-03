@@ -16,6 +16,7 @@ Two Windows-specific details matter here:
 """
 
 import ctypes
+import os
 import socket
 import sys
 
@@ -36,6 +37,17 @@ ERROR_ALREADY_EXISTS = 183
 
 def claim_single_instance():
     """Hold a named mutex for the life of the process. False if one is running."""
+    if os.name != "nt":
+        import fcntl
+        global _instance_lock
+        _instance_lock = open("/run/user/%d/lightd.lock" % os.getuid()
+                              if os.path.isdir("/run/user/%d" % os.getuid())
+                              else "/tmp/lightd-%d.lock" % os.getuid(), "w")
+        try:
+            fcntl.flock(_instance_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            return False
     handle = ctypes.windll.kernel32.CreateMutexW(None, False, MUTEX_NAME)
     if not handle:
         return True  # cannot check; do not block startup on it
@@ -49,6 +61,10 @@ def make_socket(host: str, port: int) -> socket.socket:
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
         s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    else:
+        # On Linux this only allows rebinding through TIME_WAIT after a restart;
+        # it does not let a second listener share the port.
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind((host, port))
     s.listen(64)
     s.set_inheritable(True)
