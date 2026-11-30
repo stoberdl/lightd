@@ -666,17 +666,18 @@ async def _poll_states():
 
     items = _state_tick_targets()
     states = ha.states(force=True)
+    if not states:
+        return              # HA unreachable; try again next tick, fire nothing
 
+    # TVs asked directly (tv.living_room etc.) - Cast in HA is no power sensor.
+    # See tvs.py. Asked every tick: tvwatch keeps DreamView on while a TV is on.
     from . import tvs, tvwatch
-    tv_states = {}
     try:
-        tv_states = await tvs.states(states or {})
+        tv_states = await tvs.states(states)
+        states = {**states, **tv_states}
         await tvwatch.tick(tv_states, _runner, TZNAME)
     except Exception:
         pass
-    if not states:
-        return              # HA unreachable; the TV watcher above still ran
-    states = {**states, **tv_states}
 
     now = datetime.now(timezone.utc).timestamp()
 
