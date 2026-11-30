@@ -666,17 +666,17 @@ async def _poll_states():
 
     items = _state_tick_targets()
     states = ha.states(force=True)
-    if not states:
-        return              # HA unreachable; try again next tick, fire nothing
 
-    # TVs asked directly (tv.living_room etc.) - Cast in HA is no power sensor.
-    # See tvs.py. Only when an automation is watching one, so idle ticks stay free.
-    if any(str(i["trigger"].get("entity", "")).startswith("tv.") for i in items):
-        from . import tvs
-        try:
-            states = {**states, **(await tvs.states())}
-        except Exception:
-            pass
+    from . import tvs, tvwatch
+    tv_states = {}
+    try:
+        tv_states = await tvs.states(states or {})
+        await tvwatch.tick(tv_states, _runner, TZNAME)
+    except Exception:
+        pass
+    if not states:
+        return              # HA unreachable; the TV watcher above still ran
+    states = {**states, **tv_states}
 
     now = datetime.now(timezone.utc).timestamp()
 
