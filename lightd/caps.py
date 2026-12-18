@@ -180,6 +180,11 @@ def via_ha(dev: dict, instance: str, value) -> bool:
     entity = ha.entity_for(dev["id"])
     if not entity:
         return False
+    try:
+        if ha.state_of(entity) in ("unavailable", "unknown"):
+            return False
+    except Exception:
+        pass
     if instance == "powerSwitch":
         return ha.turn_on(entity) if value == 1 else ha.turn_off(entity)
     if instance == "brightness":
