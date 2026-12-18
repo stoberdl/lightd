@@ -1,0 +1,79 @@
+# Time-of-day lighting cycle.
+#
+# Each band starts at `from` and runs until the next band begins, deciding
+# which themes are allowed and how bright they are.
+#
+# PACE. This used to fire every hour and switch every light on at whatever
+# brightness the band said. Two consequences, both bad: the apartment changed
+# constantly, and setting a lamp to plain white from Google Home lasted until
+# the next hour boundary at most.
+#
+# So three things changed together:
+#
+#   1. The cycle runs every 3 hours, at 07:00 / 10:00 / 13:00 / 16:00 / 19:00
+#      / 22:00, and not at all overnight. That is the `hour` list on the
+#      "Time of day" automation, not something in this file.
+#   2. Every daytime band is `power_on: true`: the cycle switches the whole
+#      apartment on at 100% and sets the band's theme. Only the 22:00 band
+#      restyles without switching anything on.
+#   3. A device you changed by hand is held out of the next few applies
+#      entirely - see lightd/overrides.py. Your change wins for 3 hours,
+#      which is exactly one cycle.
+#
+# 3 is what makes 2 tolerable. The cycle turning everything on every three
+# hours would be unbearable if it also overrode a lamp you had just set by
+# hand; because it backs off held devices, it does not.
+#
+# Daytime brightness is 100 everywhere by request. The night is not handled
+# here at all: two automations dim whatever is lit to 1% at 23:00 on weekdays
+# and 00:00 at weekends, and a third catches anything switched on after that.
+# That is why there is no overnight band - a band would fight those.
+
+bands:
+- name: morning
+  from: '07:00'
+  brightness: 100
+  power_on: true
+  themes:
+  - reading
+  - bluesky
+  - forest
+- name: midday
+  from: '10:00'
+  brightness: 100
+  power_on: true
+  themes:
+  - reading
+  - rainbow
+  - bluesky
+- name: afternoon
+  from: '13:00'
+  brightness: 100
+  power_on: true
+  themes:
+  - ocean
+- name: late afternoon
+  from: '16:00'
+  brightness: 100
+  power_on: true
+  themes:
+  - sunset
+  - fall
+  - desert
+- name: evening
+  from: '19:00'
+  brightness: 100
+  power_on: true
+  themes:
+  - fire
+  - fall
+  - cozy
+  - aurora
+- name: night
+  from: '22:00'
+  brightness: 100
+  power_on: false
+  themes:
+  - cozy
+  - romantic
+  - fire
