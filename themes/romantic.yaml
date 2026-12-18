@@ -1,0 +1,16 @@
+name: Romantic
+description: Auto-generated from the keyword 'romantic'. Covers 12/15 scene-capable
+  devices.
+brightness: 40
+match:
+- Romantic
+overrides:
+  Kitchen Top Lights: Sunset Glow
+  Couch light: Sunset Glow
+
+fallback:
+  color: [255, 40, 100]   # plain theme colour - no flashing scenes
+  kelvin: 2200
+exclude:
+  Aroma Diffuser Pro: not a light; runs dry if switched on without water
+  Scenic DreamView: would hijack the lights and override every scene

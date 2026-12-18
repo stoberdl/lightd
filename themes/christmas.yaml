@@ -1,0 +1,27 @@
+name: Christmas
+description: Auto-generated from the keyword 'christmas'. Covers 15/15 scene-capable
+  devices.
+brightness: 65
+match:
+- Christmas
+- Christmas Tree
+overrides:
+  Couch light: Forest
+  Bookcase light: Candlelight
+  Kitchen Top Lights: Fire
+  Table Lamp: Christmas Bell
+  Table Lamp living room: Christmas Stripe
+  Living Room TV Backlig: Candlelight
+  Bedroom Lamp: Christmas Tree
+  Bathroom light 1: Candlelight
+  Bathroom light 2: Candlelight
+  Bathroom light 3: Candlelight
+  Bathroom light 4: Candlelight
+  Kitchen light 1: Candlelight
+
+fallback:
+  color: [220, 20, 30]   # plain theme colour - no flashing scenes
+  kelvin: 2400
+exclude:
+  Aroma Diffuser Pro: not a light; runs dry if switched on without water
+  Scenic DreamView: would hijack the lights and override every scene
