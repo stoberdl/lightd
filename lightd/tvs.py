@@ -15,6 +15,7 @@ looked up again by MAC in the ARP table, and the file is updated.
 """
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -33,8 +34,24 @@ def _load() -> dict:
         return {}
 
 
+def _proc_arp() -> list[tuple[str, str]]:
+    """Linux neighbour table as (ip, mac-with-dashes), complete entries only."""
+    rows = []
+    with open("/proc/net/arp") as f:
+        for line in f.readlines()[1:]:
+            c = line.split()
+            if len(c) >= 4 and c[2] != "0x0" and c[3] != "00:00:00:00:00:00":
+                rows.append((c[0], c[3].lower().replace(":", "-")))
+    return rows
+
+
 def _arp_ip(mac: str) -> str | None:
     want = mac.lower().replace(":", "-")
+    if os.name != "nt":
+        try:
+            return next((ip for ip, m in _proc_arp() if m == want), None)
+        except OSError:
+            return None
     try:
         out = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=5,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
@@ -63,6 +80,11 @@ SCAN_EVERY = 60
 
 
 def _arp_ips() -> list[str]:
+    if os.name != "nt":
+        try:
+            return [ip for ip, _ in _proc_arp()]
+        except OSError:
+            return []
     try:
         out = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=5,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
@@ -128,7 +150,22 @@ async def states(ha_states: dict | None = None) -> dict[str, dict]:
     changed = False
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         for entity, tv in cfg.items():
-            if entity.startswith("_") or tv.get("kind") != "sony":
+            if entity.startswith("_") or not isinstance(tv, dict):
+                continue
+            if tv.get("kind") == "cast":
+                ip = tv.get("host")
+                ok = bool(ip) and await _is_cast(client, ip, tv["cast_name"])
+                if not ok:
+                    found = await _find_by_cast_name(client, entity, tv["cast_name"])
+                    if found:
+                        ok = True
+                        if found != ip:
+                            tv["host"], changed = found, True
+                cast = (ha_states or {}).get(tv.get("cast") or "", {}).get("state")
+                out[entity] = {"state": "on" if ok or cast in CAST_ON else "off"}
+                _last[entity] = out[entity]["state"]
+                continue
+            if tv.get("kind") != "sony":
                 continue
             power = await _sony_power(client, tv["host"])
             if power is None and tv.get("mac"):
