@@ -150,22 +150,7 @@ async def states(ha_states: dict | None = None) -> dict[str, dict]:
     changed = False
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         for entity, tv in cfg.items():
-            if entity.startswith("_") or not isinstance(tv, dict):
-                continue
-            if tv.get("kind") == "cast":
-                ip = tv.get("host")
-                ok = bool(ip) and await _is_cast(client, ip, tv["cast_name"])
-                if not ok:
-                    found = await _find_by_cast_name(client, entity, tv["cast_name"])
-                    if found:
-                        ok = True
-                        if found != ip:
-                            tv["host"], changed = found, True
-                cast = (ha_states or {}).get(tv.get("cast") or "", {}).get("state")
-                out[entity] = {"state": "on" if ok or cast in CAST_ON else "off"}
-                _last[entity] = out[entity]["state"]
-                continue
-            if tv.get("kind") != "sony":
+            if entity.startswith("_") or tv.get("kind") != "sony":
                 continue
             power = await _sony_power(client, tv["host"])
             if power is None and tv.get("mac"):
