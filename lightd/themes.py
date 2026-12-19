@@ -78,9 +78,10 @@ class Resolution:
 
 
 def load_catalogues():
+    from .cloud import with_ble_scenes
     scenes = json.loads((DATA / "scenes.json").read_text(encoding="utf-8"))
     diy = json.loads((DATA / "diy_scenes.json").read_text(encoding="utf-8"))
-    return scenes, diy
+    return with_ble_scenes(scenes), diy
 
 
 def scene_lookup(scenes, diy, device_name: str, wanted: str):
