@@ -1,0 +1,33 @@
+name: Fall
+description: >
+  Autumn across the apartment. Scene libraries differ by model, so this lists
+  autumn scenes in preference order and each device gets the first one it
+  actually owns. Anything with no match falls back to warm white.
+
+brightness: 70
+
+# Tried in order, per device. Only seven models ship a literal "Fall".
+match:
+  - Fall
+  - Rustling leaves
+  - Cornfield
+  - Thanksgiving
+  - Sunset Glow
+  - Dusk
+  - Candlelight
+
+# Devices that should get something specific regardless of the list above.
+overrides:
+  Floor Lamp: Desert
+  Bedroom Lamp: Thanksgiving
+  Table Lamp: Christmas
+  Table Lamp living room: Christmas
+
+# Used when a device has no matching scene at all.
+fallback:
+  color: [255, 100, 20]   # plain theme colour - no flashing scenes
+  kelvin: 2700
+
+exclude:
+  Aroma Diffuser Pro: not a light; runs dry if switched on without water
+  Scenic DreamView: would hijack the lights and override every scene
