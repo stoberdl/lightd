@@ -18,10 +18,14 @@ match:
 
 # Devices that should get something specific regardless of the list above.
 overrides:
-  Floor Lamp: Desert
-  Bedroom Lamp: Thanksgiving
-  Table Lamp: Christmas
-  Table Lamp living room: Christmas
+  Floor Lamp: {color: [255, 80, 0]}
+  Bedroom Lamp: {color: [255, 110, 15]}
+  Table Lamp: {color: [255, 120, 20]}
+  Table Lamp living room: {color: [255, 120, 20]}
+  Couch light: {color: [230, 55, 5]}
+  Kitchen Top Lights: {color: [255, 95, 10]}
+  Bookcase light: {color: [255, 110, 15]}
+  Living Room TV Backlig: {color: [255, 90, 5]}
 
 # Used when a device has no matching scene at all.
 fallback:
