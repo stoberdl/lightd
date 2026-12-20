@@ -50,7 +50,7 @@ BLE_ONLY = [
     },
 ]
 
-VIRTUAL_SKUS = {"BaseGroup", "DreamViewScenic", "GeneralGroup"}
+VIRTUAL_SKUS = {"BaseGroup", "DreamViewScenic"}
 
 # ------------------------------------------------------------------- gates
 # Several lights here are not wired to anything lightd can talk to. They are

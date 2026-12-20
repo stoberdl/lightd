@@ -198,6 +198,15 @@ def set_override(theme_id: str, device: str, scene: str | None) -> dict:
     return want
 
 
+def _solid_only() -> set:
+    """Devices that must never run a scene (they flash); see config/solid_only.json."""
+    import json
+    try:
+        return set(json.loads((THEME_DIR.parent / "config" / "solid_only.json").read_text())["devices"])
+    except Exception:
+        return set()
+
+
 def resolve(theme_id: str, brightness_override: int | None = None,
             off: list[str] | None = None) -> Resolution:
     """Work out exactly what this theme would do, without doing any of it.
@@ -258,8 +267,11 @@ def resolve(theme_id: str, brightness_override: int | None = None,
         bright = overrides.get(name, {}).get("brightness", brightness) \
             if isinstance(overrides.get(name), dict) else brightness
 
+        # 0. solid-only lights (config/solid_only.json) skip scenes entirely and get the fallback colour
+        solid = name in _solid_only()
+
         # 1. explicit override for this device
-        ov = overrides.get(name)
+        ov = None if solid else overrides.get(name)
         if isinstance(ov, str):
             s = scene_lookup(scenes, diy, name, ov)
             if s:
@@ -272,7 +284,7 @@ def resolve(theme_id: str, brightness_override: int | None = None,
             continue
 
         # 2. first scene in the ranked list this device actually owns
-        if "lightScene" in caps:
+        if "lightScene" in caps and not solid:
             hit = next(
                 ((w, s) for w in match
                  if (s := scene_lookup(scenes, diy, name, w))), None
