@@ -39,16 +39,18 @@ BLE_ONLY = [
     },
     {
         "id": "ble:AA:BB:CC:BF:CB:FA",
-        "name": "BLE Strip B",
+        "name": "Under bed strip",
         "sku": "H617A",
         "address": "AA:BB:CC:BF:CB:FA",
         "capabilities": ["powerSwitch", "brightness", "colorRgb", "colorTemperatureK", "lightScene"],
         "notes": "Bluetooth only - invisible to the Govee cloud API. "
-                 "Same model as Table Light; RGB is assumed to work the same way.",
+                 "The strip under the bed. Powered through the 'Under bed lights' "
+                 "plug, which is kept on and treated as an alias for this strip "
+                 "(gates.json always_on). Same model and protocol as Table Light.",
     },
 ]
 
-VIRTUAL_SKUS = {"BaseGroup", "DreamViewScenic"}
+VIRTUAL_SKUS = {"BaseGroup", "DreamViewScenic", "GeneralGroup"}
 
 # ------------------------------------------------------------------- gates
 # Several lights here are not wired to anything lightd can talk to. They are
@@ -81,6 +83,14 @@ def gate_config() -> dict:
     except (OSError, ValueError):
         return dict(_GATE_DEFAULTS)
     return {**_GATE_DEFAULTS, **doc}
+
+
+def always_on() -> dict[str, str]:
+    """Sockets that must never be switched off, mapped to the light they feed.
+
+    Commands addressed to one of these are carried out on that light instead.
+    """
+    return dict(gate_config().get("always_on") or {})
 
 
 def gates() -> tuple[set[str], set[str]]:
