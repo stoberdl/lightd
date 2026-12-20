@@ -272,6 +272,11 @@ def resolve(theme_id: str, brightness_override: int | None = None,
 
         # 1. explicit override for this device
         ov = None if solid else overrides.get(name)
+        # 1b. override that pins a plain colour: {color: [r,g,b], brightness: n}
+        if isinstance(ov, dict) and ov.get("color") and "colorRgb" in caps:
+            res.steps.append(Step(name, dev["sku"], transport, "color",
+                                  list(ov["color"]), bright, "override -> colour"))
+            continue
         if isinstance(ov, str):
             s = scene_lookup(scenes, diy, name, ov)
             if s:
