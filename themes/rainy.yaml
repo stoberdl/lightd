@@ -1,0 +1,40 @@
+name: Rainy
+description: >
+  Rain-blue for wet days. Only three devices own a literal "Raining" scene, so
+  this ranks the weather scenes first, then falls through the water scenes, and
+  finally lands on a flat rain-blue for anything with no scene at all. That
+  fallback is a colour rather than a colour temperature on purpose - the point
+  of this theme is that the apartment reads as blue, and cool white does not.
+
+brightness: 100
+
+match:
+  - Raining
+  - Thunderstorm
+  - Rain
+  - Ocean
+  - Wave
+  - River
+  - Stream
+  - Waterfall
+  - Water Drop
+  - Glacier
+  - Clear Sky
+  - Blue Sky
+
+overrides:
+  Floor Lamp: {color: [40, 90, 200]}
+  Kitchen Top Lights: {color: [40, 90, 200]}
+  Living Room TV Backlig: Winter
+  Bathroom light 1: River
+  Bathroom light 2: River
+  Bathroom light 3: River
+  Bathroom light 4: River
+  Kitchen light 1: River
+
+fallback:
+  color: [40, 90, 200]
+
+exclude:
+  Aroma Diffuser Pro: not a light; runs dry if switched on without water
+  Scenic DreamView: would hijack the lights and override every scene

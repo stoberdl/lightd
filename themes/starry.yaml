@@ -1,0 +1,15 @@
+name: Starry Sky
+description: Auto-generated from the keyword 'starry'. Covers 14/15 scene-capable
+  devices.
+brightness: 35
+match:
+- Starry Sky
+overrides:
+  Couch light: {color: [40, 40, 180]}
+
+fallback:
+  color: [40, 40, 180]   # plain theme colour - no flashing scenes
+  kelvin: 6500
+exclude:
+  Aroma Diffuser Pro: not a light; runs dry if switched on without water
+  Scenic DreamView: would hijack the lights and override every scene

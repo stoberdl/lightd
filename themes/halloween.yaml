@@ -1,0 +1,26 @@
+name: Halloween
+description: Auto-generated from the keyword 'halloween'. Covers 15/15 scene-capable
+  devices.
+brightness: 60
+match:
+- Halloween
+- Halloween Night
+overrides:
+  Living Room TV Backlig: {color: [255, 100, 0]}
+  Bedroom Lamp: {color: [255, 100, 0]}
+  Kitchen Top Lights: Desert
+  Couch light: Sunset Glow
+  Floor Lamp: Starry Sky
+  Bookcase light: Candlelight
+  Bathroom light 1: Candlelight
+  Bathroom light 2: Candlelight
+  Bathroom light 3: Candlelight
+  Bathroom light 4: Candlelight
+  Kitchen light 1: Candlelight
+
+fallback:
+  color: [255, 100, 0]   # plain theme colour - no flashing scenes
+  kelvin: 2000
+exclude:
+  Aroma Diffuser Pro: not a light; runs dry if switched on without water
+  Scenic DreamView: would hijack the lights and override every scene

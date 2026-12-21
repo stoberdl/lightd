@@ -1,0 +1,17 @@
+name: Aurora
+description: Auto-generated from the keyword 'aurora'. Covers 15/15 scene-capable
+  devices.
+brightness: 60
+match:
+- Aurora
+- Aurora-A
+overrides:
+  Living Room TV Backlig: {color: [0, 200, 140]}
+  Floor Lamp: Waterfall
+
+fallback:
+  color: [0, 200, 140]   # plain theme colour - no flashing scenes
+  kelvin: 6500
+exclude:
+  Aroma Diffuser Pro: not a light; runs dry if switched on without water
+  Scenic DreamView: would hijack the lights and override every scene

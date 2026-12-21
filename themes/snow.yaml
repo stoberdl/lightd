@@ -1,12 +1,36 @@
 name: Snow
-description: Auto-generated from the keyword 'snow'. Covers 12/15 scene-capable devices.
-brightness: 70
+description: >
+  Snowy evening: icy blue-white across the living room. Every scene below was
+  filmed on the living-room camera (audit 2026-12-17/18) and is calm (no
+  flashing); lights the camera can't judge get a plain icy colour.
+
+brightness: 30
+
 match:
-- Snowing
-- Snow flake
-- Snow flake-A
+  - Snowing
+  - Winter
+  - Snow flake
+
+overrides:
+  Floor Lamp: Glacier                     # calm, icy white
+  Living Room TV Backlig: Winter          # calm, pale blue-white (Snow flake-A drifts)
+  Bedroom Lamp: Snowing                   # calm ice blue
+  Table Lamp: Winter                      # calm light blue
+  Table Lamp living room: Snow flake
+  Kitchen Top Lights: Winter              # calm cyan-blue
+  Couch light: {color: [150, 200, 255]}   # its snow scenes drift; plain ice blue
+  TV Light Bars: {color: [170, 210, 255]}   # camera can't see it; plain ice colour, never a scene that might flash
+  Bookcase light: {color: [170, 210, 255]}   # camera can't see it; plain ice colour, never a scene that might flash
+  Kitchen light 1: {color: [170, 210, 255]}   # camera can't see it; plain ice colour, never a scene that might flash
+  Bathroom light 1: {color: [170, 210, 255]}   # camera can't see it; plain ice colour, never a scene that might flash
+  Bathroom light 2: {color: [170, 210, 255]}   # camera can't see it; plain ice colour, never a scene that might flash
+  Bathroom light 3: {color: [170, 210, 255]}   # camera can't see it; plain ice colour, never a scene that might flash
+  Bathroom light 4: {color: [170, 210, 255]}   # camera can't see it; plain ice colour, never a scene that might flash
+
 fallback:
+  color: [170, 210, 255]
   kelvin: 6500
+
 exclude:
   Aroma Diffuser Pro: not a light; runs dry if switched on without water
   Scenic DreamView: would hijack the lights and override every scene

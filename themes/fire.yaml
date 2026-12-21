@@ -1,0 +1,21 @@
+name: Fire
+description: Auto-generated from the keyword 'fire'. Covers 15/15 scene-capable devices.
+brightness: 65
+match:
+- Fire
+- Firefly
+- Fire & Blood
+overrides:
+  Living Room TV Backlig: {color: [255, 70, 0]}
+  Couch light: {color: [255, 70, 0]}
+  Floor Lamp: Christmas
+  Table Lamp: Christmas Wreath
+  Table Lamp living room: Christmas Wreath
+  Kitchen Top Lights: Desert
+
+fallback:
+  color: [255, 70, 0]   # plain theme colour - no flashing scenes
+  kelvin: 2000
+exclude:
+  Aroma Diffuser Pro: not a light; runs dry if switched on without water
+  Scenic DreamView: would hijack the lights and override every scene

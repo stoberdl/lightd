@@ -1,0 +1,24 @@
+name: Party
+description: Auto-generated from the keyword 'party'. Covers 13/15 scene-capable devices.
+brightness: 90
+match:
+- Dance Party
+- Party
+- Dance Party-A
+overrides:
+  Bedroom Lamp: {color: [200, 0, 255]}
+  Kitchen Top Lights: Sunset Glow
+  Couch light: Aurora
+  Bookcase light: Aurora
+  Bathroom light 1: Sunset Glow
+  Bathroom light 2: Sunset Glow
+  Bathroom light 3: Sunset Glow
+  Bathroom light 4: Sunset Glow
+  Kitchen light 1: Sunset Glow
+
+fallback:
+  color: [200, 0, 255]   # plain theme colour - no flashing scenes
+  kelvin: 5000
+exclude:
+  Aroma Diffuser Pro: not a light; runs dry if switched on without water
+  Scenic DreamView: would hijack the lights and override every scene

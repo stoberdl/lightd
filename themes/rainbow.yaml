@@ -1,0 +1,18 @@
+name: Rainbow
+description: Auto-generated from the keyword 'rainbow'. Covers 15/15 scene-capable
+  devices.
+brightness: 80
+match:
+- Rainbow
+- Rainbow-A
+overrides:
+  Couch light: {color: [255, 0, 140]}
+  Living Room TV Backlig: Dance Party-A
+  Floor Lamp: Dance Party
+
+fallback:
+  color: [255, 0, 140]   # plain theme colour - no flashing scenes
+  kelvin: 4000
+exclude:
+  Aroma Diffuser Pro: not a light; runs dry if switched on without water
+  Scenic DreamView: would hijack the lights and override every scene

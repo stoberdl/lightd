@@ -1,0 +1,30 @@
+name: Ocean
+description: >
+  Cool blues and water. Hand-curated rather than keyword-generated: only four
+  devices have a scene literally called "Ocean", so this widens the net to
+  every water scene in the catalogue before falling back to cool white.
+
+brightness: 60
+
+match:
+  - Ocean
+  - Wave
+  - River
+  - Stream
+  - Water Drop
+  - Glacier
+  - Waterfall
+  - Clear Sky
+
+overrides:
+  Floor Lamp: {color: [0, 100, 255]}
+  Kitchen Top Lights: {color: [0, 100, 255]}
+  Living Room TV Backlig: Winter
+
+fallback:
+  color: [0, 100, 255]   # plain theme colour - no flashing scenes
+  kelvin: 6000
+
+exclude:
+  Aroma Diffuser Pro: not a light; runs dry if switched on without water
+  Scenic DreamView: would hijack the lights and override every scene

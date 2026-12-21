@@ -1,0 +1,32 @@
+name: Blue Sky
+description: >
+  Daylight blue. Three devices own a literal "Blue Sky" scene and get that;
+  the rest fall back through Clear Sky and Sky, which between them cover every
+  scene-capable light. Deliberately excludes Starry Sky - that is a night sky,
+  not a blue one.
+
+brightness: 85
+
+match:
+  # the real thing, where the model has it
+  - Blue Sky & White Clouds
+  - Blue Sky & Grasslands
+  - Blue Sky
+  # broad coverage: these two are disjoint and reach all 15 scene-capable lights
+  - Clear Sky
+  - Sky
+  # last resorts that still read as daytime sky
+  - Sunny
+  - Cloudy Day
+
+overrides:
+  Couch light: {color: [110, 180, 255]}
+  Kitchen Top Lights: {color: [110, 180, 255]}
+
+fallback:
+  color: [110, 180, 255]     # sky blue, for anything with no matching scene
+  kelvin: 6500               # the Bluetooth strips have no RGB - coolest white
+
+exclude:
+  Aroma Diffuser Pro: not a light; runs dry if switched on without water
+  Scenic DreamView: would hijack the lights and override every scene
