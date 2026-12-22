@@ -15,11 +15,16 @@ automation poll tick (5s):
   off for OFF_AFTER seconds -> DreamView off, and the TV's "holds" devices get
                                the current time-of-day theme
 
+The mode is read back, retried every RETRY seconds while the TV is on until the
+light confirms it, and checked once more CONFIRM_AFTER seconds later. After that
+it is left alone, so a mode chosen by hand stays.
+
 While the settled state is on, tvs.holds() keeps those devices out of every
 theme and scheduled change. OFF_AFTER is long because Cast reports a few
 seconds of off/unavailable between titles.
 """
 
+import asyncio
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -28,8 +33,11 @@ from . import tvs
 
 ON_AFTER = 5
 OFF_AFTER = 120
+RETRY = 60
+CONFIRM_AFTER = 45
 
 _raw: dict[str, dict] = {}       # entity -> {"value", "since"}
+_jobs: dict[str, asyncio.Task] = {}   # entity -> the running Bluetooth job
 
 
 async def tick(tv_states: dict, runner, tzname: str):
@@ -61,13 +69,26 @@ async def tick(tv_states: dict, runner, tzname: str):
 async def _dreamview(entity, tv, on: bool, runner, previous):
     from . import auth
     dv = tv["dreamview"]
+    job = _jobs.pop(entity, None)
+    if job and not job.done():
+        job.cancel()
+        await asyncio.gather(job, return_exceptions=True)
+    if on and dv.get("ble"):
+        # In the background: Bluetooth takes seconds and the tick must not wait.
+        _jobs[entity] = asyncio.create_task(_keep_video(entity, dv, previous))
     steps = [{"type": "command", "device": g, "action": "power", "value": on}
              for g in dv.get("groups", [])]
     steps += [{"type": "capability", "device": d, "instance": "dreamViewToggle",
                "value": on} for d in dv.get("toggles", [])]
-    if on:
+    if on and dv.get("ble"):
+        steps = [s for s in steps if s["type"] == "capability"]
+    elif on:
+        cycle = [{"type": "command", "device": g, "action": "power", "value": False}
+                 for g in dv.get("groups", [])]
+        if cycle:
+            cycle.append({"type": "wait", "seconds": 4})
         steps = [{"type": "command", "device": d, "action": "power", "value": True}
-                 for d in dv.get("power_on", [])] + steps
+                 for d in dv.get("power_on", [])] + cycle + steps
     try:
         result = await runner({"type": "sequence", "steps": steps})
         auth.audit(event="tv_watch", tv=entity, tv_state="on" if on else "off",
@@ -75,6 +96,28 @@ async def _dreamview(entity, tv, on: bool, runner, previous):
     except Exception as e:
         auth.audit(event="tv_watch_failed", tv=entity, dreamview=on,
                    error=f"{type(e).__name__}: {e}")
+
+
+async def _keep_video(entity, dv, previous):
+    """Start video mode, and do not stop trying until the light confirms it."""
+    from . import auth, dreamble
+    address, style = dv["ble"], dv.get("style", "part_movie")
+    while True:
+        result = await dreamble.video_on(address, style)
+        auth.audit(event="tv_video_mode", tv=entity, previous=previous, **result)
+        if result["ok"]:
+            break
+        await asyncio.sleep(RETRY)
+    await asyncio.sleep(CONFIRM_AFTER)
+    try:
+        now = await dreamble.read(address)
+    except Exception as e:
+        auth.audit(event="tv_video_check", tv=entity, error=f"{type(e).__name__}: {e}")
+        return
+    auth.audit(event="tv_video_check", tv=entity, **now)
+    if not now["video"]:
+        result = await dreamble.video_on(address, style)
+        auth.audit(event="tv_video_mode", tv=entity, previous="lost", **result)
 
 
 async def _follow_theme(entity, tv, tzname):
