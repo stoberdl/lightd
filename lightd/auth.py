@@ -17,6 +17,8 @@ from datetime import datetime, timezone  # noqa: F401
 from pathlib import Path
 from threading import Lock
 
+from . import atomic
+
 ROOT = Path(__file__).resolve().parent.parent
 TOKEN_FILE = ROOT / "config" / "tokens.json"
 AUDIT_LOG = ROOT / "logs" / "audit.jsonl"
@@ -43,7 +45,7 @@ def load_tokens() -> list[dict]:
 
 def save_tokens(tokens: list[dict]):
     TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-    TOKEN_FILE.write_text(
+    atomic.write_text(TOKEN_FILE, 
         json.dumps({"tokens": tokens}, indent=2), encoding="utf-8"
     )
 
@@ -136,7 +138,7 @@ def _load_enroll() -> list[dict]:
 
 def _save_enroll(codes: list[dict]):
     ENROLL_FILE.parent.mkdir(parents=True, exist_ok=True)
-    ENROLL_FILE.write_text(json.dumps({"codes": codes}, indent=2), encoding="utf-8")
+    atomic.write_text(ENROLL_FILE, json.dumps({"codes": codes}, indent=2), encoding="utf-8")
 
 
 def _code_text() -> str:
@@ -223,7 +225,7 @@ def arm_bootstrap(label: str, scopes: list[str], minutes: int = 10,
         "used_at": None,
     }
     BOOTSTRAP_FILE.parent.mkdir(parents=True, exist_ok=True)
-    BOOTSTRAP_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    atomic.write_text(BOOTSTRAP_FILE, json.dumps(state, indent=2), encoding="utf-8")
     audit(event="bootstrap_armed", label=label, scopes=scopes, minutes=minutes)
     return state
 

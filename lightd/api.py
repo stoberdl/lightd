@@ -15,7 +15,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
@@ -84,7 +84,8 @@ async def restrict_source(request: Request, call_next):
     client = request.client.host if request.client else ""
     if not _allowed(client):
         auth.audit(event="rejected_source", client=client, path=request.url.path)
-        raise HTTPException(403, "forbidden")
+        # Returned, not raised: an exception in middleware reaches the caller as a 500.
+        return JSONResponse({"detail": "forbidden"}, 403)
     return await call_next(request)
 
 
@@ -728,7 +729,7 @@ def get_daycycle_config(p: Principal = Depends(require("read"))):
     """
     return {
         "bands": daycycle.load_bands(),
-        "applies_at": [f"{h:02d}:00" for h in daycycle.APPLY_HOURS],
+        "applies_at": [f"{h:02d}:00" for h in daycycle.apply_hours()],
         "pace_note": "the times it FIRES are the cron hours on the 'Time of "
                      "day' automation, not part of this config - PATCH that "
                      "automation to change the pace",
@@ -838,9 +839,16 @@ def put_theme(theme_id: str, doc: ThemeDoc, strict: bool = False,
     if not (doc.fallback.get("kelvin") or doc.fallback.get("color")):
         raise HTTPException(422, "fallback needs 'kelvin' or 'color'")
 
+    path = themes.THEME_DIR / f"{theme_id}.yaml"
+    before = path.read_bytes() if path.exists() else None
     themes.save_theme(theme_id, payload)
     unknown = themes.validate(theme_id)
     if unknown and strict:
+        # Refused means refused: put back what was there.
+        if before is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_bytes(before)
         raise HTTPException(422, {"validation_failed": unknown})
 
     auth.audit(event="theme_put", token=p.name, actor=p.actor, theme=theme_id,
@@ -1014,19 +1022,22 @@ async def device_capability(device_id: str, cmd: CapabilityCommand,
     auth.audit(event="capability", token=p.name, actor=p.actor,
                device=dev["name"], instance=cmd.instance, value=value)
     caps.record(dev)
+    if cmd.instance == "brightness" and p.name != "automation":
+        from . import nightdim
+        nightdim.leave(dev["name"])      # somebody picked this level just now
     if cmd.hold:
         overrides.hold(dev["name"], why=f"set by {p.name}")
 
     # Scene-like instances take a name and resolve to an {id, paramId} pair.
     if cmd.instance in ("lightScene", "diyScene", "snapshot") \
             and isinstance(value, str):
-        found = find_scene(load_catalog(), dev["name"], value)
+        found = find_scene(load_catalog()[1], dev["name"], value)
         if not found:
             raise HTTPException(404, {
                 "error": f"no scene named {value!r} on {dev['name']}",
                 "hint": "GET /devices/{id}/scenes, or /scenes/search?q=",
             })
-        value = found
+        value = found["value"]
 
     transport = caps.route(dev, cmd.instance)
 
@@ -1048,7 +1059,7 @@ async def device_capability(device_id: str, cmd: CapabilityCommand,
             dev, Command(action=_BLE_VERB.get(cmd.instance, cmd.instance),
                          value=cmd.value)
         )
-    if transport == "ha" and caps.via_ha(dev, cmd.instance, value):
+    if transport == "ha" and await run_in_threadpool(caps.via_ha, dev, cmd.instance, value):
         _note("ha")
         return {"ok": True, "transport": "ha", "instance": cmd.instance}
 
@@ -1089,6 +1100,9 @@ async def command(device_id: str, cmd: Command, hold: bool = False,
     overrides.record_command(dev["name"])
     if hold:
         overrides.hold(dev["name"], why=f"set by {p.name}")
+    from . import nightdim
+    if cmd.action == "brightness":
+        nightdim.leave(dev["name"])      # somebody picked this level just now
 
     # Switching a light off ends whatever it looked like; keeping the old scene
     # name against a dark lamp would be worse than saying nothing.
@@ -1122,7 +1136,7 @@ async def command(device_id: str, cmd: Command, hold: bool = False,
     if instance and instance in caps.HA_CAPABLE:
         try:
             value = caps.coerce(dev, instance, cmd.value)
-            if caps.via_ha(dev, instance, value):
+            if await run_in_threadpool(caps.via_ha, dev, instance, value):
                 _note("ha")
                 return {"ok": True, "transport": "ha"}
         except caps.CapabilityError:
@@ -1131,7 +1145,12 @@ async def command(device_id: str, cmd: Command, hold: bool = False,
     if _lan_command(dev, cmd):
         _note("lan")
         return {"ok": True, "transport": "lan"}
-    out = await run_in_threadpool(_cloud_command, dev, cmd)
+    try:
+        out = await run_in_threadpool(_cloud_command, dev, cmd)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(502, f"{type(e).__name__}: {e}")
     _note("cloud")
     return out
 
@@ -1290,6 +1309,20 @@ async def apply_theme(theme_id: str, verify: bool = False,
     # switches lights on and ignores holds. A *scheduled* apply does neither.
     return await applier.run(res, verify=verify, power_on=power_on,
                              respect_holds=respect_holds)
+
+
+@app.post("/lights/level")
+async def lights_level(pct: int, power_on: bool = True,
+                       p: Principal = Depends(require("control"))):
+    """Every real light to `pct` percent, 0 meaning off. Scenes keep running.
+
+    power_on=false leaves dark lights dark. Never touches sockets that do not
+    feed a light, nor the aroma diffuser.
+    """
+    if not 0 <= pct <= 100:
+        raise HTTPException(422, "pct must be 0-100")
+    auth.audit(event="lights_level", token=p.name, actor=p.actor, pct=pct)
+    return await applier.level(pct, power_on)
 
 
 def _find(device_id: str) -> dict:
@@ -1477,7 +1510,7 @@ async def _dim_lit(pct: int, only: list[str] | None = None) -> dict:
         entity = entities.get(d["id"])
         try:
             if entity:
-                if ha.state_of(entity) != "on":
+                if ha.state_of(entity) == "off":
                     left_off.append(d["name"])
                     continue
                 overrides.record_command(d["name"])
@@ -1519,6 +1552,13 @@ async def _dim_lit(pct: int, only: list[str] | None = None) -> dict:
     }
 
 
+def _without_ha(devices: list[dict]) -> list[dict]:
+    """The lights Home Assistant cannot answer for at this moment."""
+    here = ha.entity_map()
+    return [d for d in devices if not d["virtual"]
+            and "cloud" in d["transports"] and d["id"] not in here]
+
+
 @app.on_event("startup")
 async def _startup():
     automations.start(_run_action)
@@ -1537,7 +1577,7 @@ async def _startup():
     # cover, it is the exact situation this exists for.
     cloudstate.start(
         load_devices=lambda: registry.load()["devices"],
-        needed=lambda: not (ha.entity_map() and ha.states() and not ha._down()),
+        needed=_without_ha,
     )
 
 
@@ -1937,8 +1977,8 @@ def today(p: Principal = Depends(require("read"))):
         "weekday": weekday,
         "is_weekend": weekday in ("sat", "sun"),
         "day_cycle": {
-            "pace": "every 3 hours; nothing overnight",
-            "applies_at": [f"{h:02d}:00" for h in daycycle.APPLY_HOURS],
+            "pace": "at the hours in applies_at; nothing overnight",
+            "applies_at": [f"{h:02d}:00" for h in daycycle.apply_hours()],
             "current": daycycle.pick(tzname=automations.TZNAME),
             "plan": daycycle.schedule(tzname=automations.TZNAME),
         },

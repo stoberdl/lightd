@@ -97,7 +97,10 @@ def scene_lookup(scenes, diy, device_name: str, wanted: str):
 def list_themes() -> list[dict]:
     out = []
     for f in sorted(THEME_DIR.glob("*.yaml")):
-        doc = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+        try:
+            doc = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+        except (OSError, yaml.YAMLError):
+            continue            # one unreadable file must not empty the whole list
         out.append({
             "id": f.stem,
             "name": doc.get("name", f.stem),
@@ -117,9 +120,12 @@ def load_theme(theme_id: str) -> dict:
 
 def save_theme(theme_id: str, doc: dict):
     THEME_DIR.mkdir(parents=True, exist_ok=True)
-    (THEME_DIR / f"{theme_id}.yaml").write_text(
+    path = THEME_DIR / f"{theme_id}.yaml"
+    part = path.with_suffix(".part")
+    part.write_text(
         yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), encoding="utf-8"
     )
+    part.replace(path)          # never a half-written theme
 
 
 def set_override(theme_id: str, device: str, scene: str | None) -> dict:
@@ -272,6 +278,11 @@ def resolve(theme_id: str, brightness_override: int | None = None,
 
         # 1. explicit override for this device
         ov = None if solid else overrides.get(name)
+        # 1b. override that pins a plain colour: {color: [r,g,b], brightness: n}
+        if isinstance(ov, dict) and ov.get("color") and "colorRgb" in caps:
+            res.steps.append(Step(name, dev["sku"], transport, "color",
+                                  list(ov["color"]), bright, "override -> colour"))
+            continue
         if isinstance(ov, str):
             s = scene_lookup(scenes, diy, name, ov)
             if s:
@@ -279,9 +290,8 @@ def resolve(theme_id: str, brightness_override: int | None = None,
                                       s["value"], bright, f"override -> {ov}",
                                       label=ov))
                 continue
-            res.unreachable.append({"device": name,
-                                    "why": f"override scene {ov!r} not on this model"})
-            continue
+            # A pin to a scene this light does not own (renamed, or a new bulb) is
+            # ignored, not obeyed by leaving the light out of the theme.
 
         # 2. first scene in the ranked list this device actually owns
         if "lightScene" in caps and not solid:

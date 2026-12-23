@@ -61,7 +61,9 @@ def _load():
 
 def _save():
     STORE.parent.mkdir(parents=True, exist_ok=True)
-    STORE.write_text(json.dumps(_state, indent=2), encoding="utf-8")
+    part = STORE.with_suffix(".part")
+    part.write_text(json.dumps(_state, indent=2), encoding="utf-8")
+    part.replace(STORE)
 
 
 def _forecast_rows(kind: str = "hourly") -> list[dict]:
@@ -453,8 +455,7 @@ def hourly(limit: int = 24) -> list[dict]:
 # Outbound only, a few requests every few minutes, and it carries the same
 # coordinate met.no already has. Nothing here listens for anything.
 NWS = "https://api.weather.gov"
-# NWS asks for a contact in the User-Agent and rate-limits anonymous callers.
-NWS_UA = {"User-Agent": "lightd apartment dashboard (owner@example.com)",
+NWS_UA = {"User-Agent": "lightd-dashboard/1.0",
           "Accept": "application/geo+json"}
 OBS_TTL = 240.0            # stations report every 15-20 min; a storm arriving
                            # should still show up inside a few minutes
@@ -463,6 +464,7 @@ OBS_STALE_MIN = 80.0       # an older report is not "now" any more
 
 _obs: dict = {}
 _obs_at = 0.0
+_obs_good = 0.0            # when a station last really answered
 _stations: list[str] = []
 _stations_at = 0.0
 
@@ -752,7 +754,9 @@ def observed() -> dict:
                      f"{round(here[1], 4)}").get("features") or []
         for f in feats:
             ev = (f.get("properties") or {}).get("event") or ""
-            if any(ev.startswith(a.split(" Warning")[0]) for a in STORM_ALERTS):
+            # The exact names. Matching the start of them let a "Severe Thunderstorm
+            # Watch" (storms possible, for half a day) paint a storm overhead.
+            if ev in STORM_ALERTS:
                 alert = ev
                 break
     except Exception:
@@ -883,8 +887,11 @@ def observed() -> dict:
         got["text"] = alert          # already written for people to read
 
     got.pop("_wet", None)               # bookkeeping, not part of the answer
+    global _obs_good
     if got:
-        _obs = got
+        _obs, _obs_good = got, time.time()
+    elif time.time() - _obs_good > OBS_STALE_MIN * 60:
+        _obs = {}                   # nobody has answered for over an hour: that is not "now" any more
     return dict(_obs)
 
 
@@ -947,15 +954,60 @@ _alerts: list[dict] = []
 _alerts_at = 0.0
 
 
+def _alert_text(p: dict) -> tuple[str | None, str | None, str | None]:
+    """What an alert is actually about, in words that fit on the tile.
+
+    The event name says nothing for the catch-all products - "Special Weather
+    Statement" can be dense fog, a squall line or smoke - and the `headline`
+    field is only "issued at 9:16AM by NWS Wilmington". The forecaster's own
+    one-liner (NWSheadline) and the first sentence of the description are what
+    a person needs. Returns (what, summary, advice)."""
+    import re
+    nh = ((p.get("parameters") or {}).get("NWSheadline") or [None])[0]
+    what = None
+    if nh:
+        what = re.sub(r"\s+", " ", nh).strip(" .")
+        what = what[:1].upper() + what[1:].lower()
+
+    def first(text, cap=200):
+        if not text:
+            return None
+        t = re.sub(r"\s+", " ", text).strip()
+        m = re.search(r"\* WHAT\.\.\.(.+?)(?: \* [A-Z ]+\.\.\.|$)", t)
+        if m:
+            t = m.group(1).strip()
+        t = re.split(r"(?<=[.!])\s", t)[0].strip()
+        return t if len(t) <= cap else t[:cap - 1].rstrip() + "…"
+
+    return what, first(p.get("description")), first(p.get("instruction"))
+
+
+def _unexpired(rows: list[dict]) -> list[dict]:
+    """Without the ones that have run out: NWS may stop answering, alerts still end."""
+    from datetime import datetime, timezone
+    out = []
+    for a in rows:
+        try:
+            end = datetime.fromisoformat(a["until"])
+            if end.tzinfo is None:
+                end = end.replace(tzinfo=timezone.utc)
+            if end.timestamp() <= time.time():
+                continue
+        except (KeyError, TypeError, ValueError):
+            pass                    # no end given: keep it
+        out.append(a)
+    return out
+
+
 def alerts() -> list[dict]:
     """Active NWS alerts for home, most serious first."""
     global _alerts, _alerts_at
     if time.time() - _alerts_at < ALERTS_TTL:
-        return list(_alerts)
+        return _unexpired(_alerts)
     _alerts_at = time.time()
     here = _home_latlon()
     if not here:
-        return list(_alerts)
+        return _unexpired(_alerts)
     try:
         feats = _nws(f"/alerts/active?point={round(here[0], 4)},"
                      f"{round(here[1], 4)}").get("features") or []
@@ -965,21 +1017,24 @@ def alerts() -> list[dict]:
             ev = p.get("event") or ""
             if not ev:
                 continue
+            what, summary, advice = _alert_text(p)
             out.append({
                 "event": ev,
+                "what": what,
+                "summary": summary,
+                "advice": advice,
                 "severity": p.get("severity"),
                 "urgency": p.get("urgency"),
                 "until": p.get("ends") or p.get("expires"),
                 "headline": (p.get("headline") or "").strip() or None,
-                "storm": any(ev.startswith(a.split(" Warning")[0])
-                             for a in STORM_ALERTS),
+                "storm": ev in STORM_ALERTS,
             })
         out.sort(key=lambda a: (ALERT_RANK.get(a["severity"] or "", 0),
                                 a["storm"]), reverse=True)
         _alerts = out
     except Exception:
         pass
-    return list(_alerts)
+    return _unexpired(_alerts)
 
 
 def _until_words(iso: str | None) -> str | None:
@@ -1098,7 +1153,8 @@ def nowcast() -> dict:
         a = act[0]
         kind = "alert"
         headline = a["event"]
-        detail = _until_words(a.get("until")) or a.get("headline") or detail
+        detail = " · ".join(x for x in (a.get("what"), _until_words(a.get("until")))
+                                if x) or a.get("headline") or detail
 
     return {
         "kind": kind, "headline": headline, "detail": detail,

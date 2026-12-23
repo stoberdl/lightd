@@ -14,6 +14,8 @@ import socket
 import time
 from pathlib import Path
 
+from . import atomic
+
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 MANIFEST = DATA / "manifest.json"
@@ -50,7 +52,7 @@ BLE_ONLY = [
     },
 ]
 
-VIRTUAL_SKUS = {"BaseGroup", "DreamViewScenic"}
+VIRTUAL_SKUS = {"BaseGroup", "DreamViewScenic", "GeneralGroup"}
 
 # ------------------------------------------------------------------- gates
 # Several lights here are not wired to anything lightd can talk to. They are
@@ -310,7 +312,7 @@ def build(include_lan: bool = True) -> dict:
 def write(include_lan: bool = True) -> dict:
     m = build(include_lan)
     DATA.mkdir(parents=True, exist_ok=True)
-    MANIFEST.write_text(json.dumps(m, indent=2, ensure_ascii=False), encoding="utf-8")
+    atomic.write_text(MANIFEST, json.dumps(m, indent=2, ensure_ascii=False), encoding="utf-8")
     return m
 
 

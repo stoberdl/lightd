@@ -32,7 +32,7 @@ from .cloud import Govee
 
 # Long, on purpose. This is the degraded path: five-minute-old truth beats an
 # empty page, and the daily request budget is the thing being protected.
-POLL_INTERVAL = 300.0
+POLL_INTERVAL = 600.0
 
 # A sweep is twenty sequential cloud reads and can take most of a minute, so a
 # second one must not start on top of it.
@@ -43,7 +43,7 @@ _state: dict[str, dict] = {}      # device id -> {"raw": {...}, "at": epoch}
 _last_sweep = 0.0
 _last_error: str | None = None
 _thread: threading.Thread | None = None
-_needed = None                    # callable set by start(); "is HA not covering us?"
+_needed = None                    # callable set by start(): devices -> those HA is not covering
 
 
 def get(device_id: str) -> dict | None:
@@ -56,19 +56,36 @@ def get(device_id: str) -> dict | None:
                 "age_seconds": round(time.time() - row["at"], 1)}
 
 
+def put(device_id: str, raw: dict):
+    """File a reading somebody else already paid for."""
+    with _lock:
+        _state[device_id] = {"raw": raw, "at": time.time()}
+
+
+def read(devices, max_age: float) -> int:
+    """Refresh these lights where the cached reading is older than max_age. Blocking."""
+    old = []
+    with _lock:
+        for d in devices:
+            row = _state.get(d["id"])
+            if not row or time.time() - row["at"] > max_age:
+                old.append(d)
+    return sweep(old) if old else 0
+
+
 def summary() -> dict:
     with _lock:
         n = len(_state)
     return {
         "running": bool(_thread and _thread.is_alive()),
-        "polling": bool(_needed and _needed()),
+        "polling": bool(_state),
         "devices": n,
         "last_sweep_seconds_ago": (round(time.time() - _last_sweep, 1)
                                    if _last_sweep else None),
         "error": _last_error,
         "poll_seconds": POLL_INTERVAL,
-        "why": "Govee's cloud, used only while Home Assistant cannot be "
-               "reached. Slower and coarser than HA - it sees power and "
+        "why": "Govee's cloud, for each light Home Assistant cannot "
+               "reach. Slower and coarser than HA - it sees power and "
                "brightness, and no more of the colour than anything else does.",
     }
 
@@ -114,15 +131,16 @@ def _loop(load_devices):
     time.sleep(20)
     while True:
         try:
-            if _needed and _needed():
-                sweep(load_devices())
+            todo = _needed(load_devices()) if _needed else []
+            if todo:
+                read(todo, POLL_INTERVAL - 30)
         except Exception:
             pass          # a poller that dies takes the fallback with it
-        time.sleep(POLL_INTERVAL if (_needed and _needed()) else 30.0)
+        time.sleep(30.0)
 
 
 def start(load_devices, needed):
-    """Run the poller. `needed()` says whether HA is currently covering us."""
+    """Run the poller. `needed(devices)` names the ones HA cannot answer for right now."""
     global _thread, _needed
     _needed = needed
     if _thread and _thread.is_alive():

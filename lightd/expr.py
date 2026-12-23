@@ -100,7 +100,8 @@ def _functions() -> dict:
     def tv(which):
         """tv('bedroom') / tv('living_room'). Cast devices report
         'unavailable' when off, which is the trap this hides."""
-        got = _entity_state(f"media_player.{which}_tv")
+        from . import tvs
+        got = tvs._last.get(f"tv.{which}") or _entity_state(f"media_player.{which}_tv")
         return got if got else "unknown"
 
     def tv_on(which):
@@ -122,7 +123,13 @@ def _functions() -> dict:
             if entity:
                 got = _entity_state(entity)
                 return got if got in ("on", "off") else "offline"
-            return automations._observed.get(d["name"], "unknown")
+            from . import cloudstate
+            row = cloudstate.get(d["id"])
+            if not row:
+                return automations._observed.get(d["name"], "unknown")
+            if not row["raw"].get("online"):
+                return "offline"
+            return "on" if row["raw"].get("powerSwitch") == 1 else "off"
         return "unknown"
 
     def device_seen(name):
@@ -136,7 +143,9 @@ def _functions() -> dict:
             if d["name"].lower() == str(name).lower():
                 entity = entities.get(d["id"])
                 if not entity:
-                    return None
+                    from . import cloudstate
+                    row = cloudstate.get(d["id"])
+                    return row["raw"].get("brightness") if row else None
                 raw = ha.attr_of(entity, "brightness")
                 return round(int(raw) * 100 / 255) if raw is not None else None
         return None
@@ -172,12 +181,13 @@ def _functions() -> dict:
     # lighting rule wants to say, and dark() alone could not express it.
     def _sun_time(which: str):
         raw = _entity_state(f"sensor.sun_next_{which}")
-        if not raw:
-            return None
         try:
             return datetime.fromisoformat(raw).astimezone(ZoneInfo(TZNAME))
-        except Exception:
-            return None
+        except (TypeError, ValueError):
+            # Home Assistant is away. The sun is not: work it out, or the whole
+            # apartment and the dashboard believe it is daytime all night.
+            t = _sun_by_hand(which, _now())
+            return t.astimezone(ZoneInfo(TZNAME)) if t else None
 
     def sunset():
         """Today's sunset as 'HH:MM' local, or None."""
@@ -352,9 +362,10 @@ def _functions() -> dict:
                    if k.startswith("person."))
 
     def lights_on():
-        """How many Govee lights HA can see are currently on."""
-        entities = ha.entity_map()
-        return sum(1 for e in entities.values() if _entity_state(e) == "on")
+        """How many Govee lights are on, as far as anything here can tell."""
+        return sum(1 for d in registry.load()["devices"]
+                   if not d["virtual"] and "brightness" in (d.get("capability_spec") or {})
+                   and device(d["name"]) == "on")
 
     return {
         "state": state, "attr": attr, "is_on": is_on,
@@ -382,6 +393,36 @@ def _functions() -> dict:
         "abs": abs, "min": min, "max": max, "len": len, "round": round,
         "int": int, "float": float, "str": str, "bool": bool,
     }
+
+
+def _sun_by_hand(which: str, now: datetime) -> datetime | None:
+    """The next sunrise or sunset from the date and the saved home position.
+    The usual sunrise equation, good to a minute or two."""
+    import math
+    from datetime import timedelta, timezone
+    from . import weather
+    here = weather._home_latlon()
+    if not here:
+        return None
+    lat, lon = math.radians(here[0]), here[1]
+    noon2000 = datetime(2000, 1, 1, 12, tzinfo=timezone.utc)
+    first = round((now - noon2000).total_seconds() / 86400 + lon / 360) - 1
+    for n in range(first, first + 4):
+        j = n - lon / 360
+        m = math.radians((357.5291 + 0.98560028 * j) % 360)
+        c = 1.9148 * math.sin(m) + 0.02 * math.sin(2 * m) + 0.0003 * math.sin(3 * m)
+        lam = math.radians((math.degrees(m) + c + 282.9372) % 360)
+        mid = j + 0.0053 * math.sin(m) - 0.0069 * math.sin(2 * lam)
+        sind = math.sin(lam) * math.sin(math.radians(23.4397))
+        cosw = ((math.sin(math.radians(-0.833)) - math.sin(lat) * sind)
+                / (math.cos(lat) * math.cos(math.asin(sind))))
+        if abs(cosw) > 1:
+            return None
+        half = math.degrees(math.acos(cosw)) / 360
+        t = noon2000 + timedelta(days=mid + (half if which == "setting" else -half))
+        if t > now:
+            return t
+    return None
 
 
 def functions() -> dict:

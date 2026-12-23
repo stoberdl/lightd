@@ -20,6 +20,8 @@ import time
 from pathlib import Path
 from threading import Lock
 
+from . import atomic
+
 ROOT = Path(__file__).resolve().parent.parent
 STORE = ROOT / "config" / "flags.json"
 
@@ -44,7 +46,7 @@ def _load():
 
 def _save():
     STORE.parent.mkdir(parents=True, exist_ok=True)
-    STORE.write_text(json.dumps({"flags": _flags}, indent=2), encoding="utf-8")
+    atomic.write_text(STORE, json.dumps({"flags": _flags}, indent=2), encoding="utf-8")
 
 
 def _live(name: str) -> dict | None:

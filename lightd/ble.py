@@ -43,6 +43,8 @@ from pathlib import Path
 
 from bleak import BleakClient
 
+from . import atomic
+
 ROOT = Path(__file__).resolve().parent.parent
 STORE = ROOT / "data" / "ble_asserted.json"
 
@@ -194,7 +196,7 @@ def note_asserted(address: str, state: dict):
     _asserted[address] = {k: v for k, v in state.items() if v is not None}
     try:
         STORE.parent.mkdir(parents=True, exist_ok=True)
-        STORE.write_text(json.dumps(_asserted, indent=2), encoding="utf-8")
+        atomic.write_text(STORE, json.dumps(_asserted, indent=2), encoding="utf-8")
     except OSError:
         pass
 
@@ -250,8 +252,13 @@ class GoveeBLE:
         self._replies: list[bytes] = []
 
     async def __aenter__(self):
-        self._client = BleakClient(self.address, timeout=self._timeout)
-        await self._client.connect()
+        await radio.acquire()
+        try:
+            self._client = BleakClient(self.address, timeout=self._timeout)
+            await self._client.connect()
+        except BaseException:
+            radio.release()
+            raise
         try:
             await self._client.start_notify(
                 STATUS_UUID, lambda _, d: self._replies.append(bytes(d))
@@ -261,8 +268,11 @@ class GoveeBLE:
         return self
 
     async def __aexit__(self, *exc):
-        if self._client and self._client.is_connected:
-            await self._client.disconnect()
+        try:
+            if self._client and self._client.is_connected:
+                await self._client.disconnect()
+        finally:
+            radio.release()
 
     async def _send(self, f: bytes):
         await self._client.write_gatt_char(CTL_UUID, f, response=False)

@@ -165,14 +165,12 @@ async def _ble_steps(steps, power_on: bool = True, theme: str = "") -> list[dict
             continue
         try:
             if s.action == "power" and s.value is False:
-                async with ble_mod.radio:
-                    async with GoveeBLE(s.address) as light:
-                        await light.power(False)
+                async with GoveeBLE(s.address) as light:
+                    await light.power(False)
                 ble_mod.note_asserted(s.address, {"power": False})
                 results.append({"device": s.device, "ok": True, "did": "off"})
                 continue
-            # One radio, shared with the re-assert watcher.
-            async with ble_mod.radio:
+            if True:
                 async with GoveeBLE(s.address) as light:
                     # Colour first, so power-on never lands in a dark mode.
                     if s.action == "scene" and isinstance(s.value, dict) \
@@ -240,6 +238,202 @@ def _verify_cloud(steps) -> list[dict]:
                 out.append({"device": s.device, "confirmed": False,
                             "error": f"{type(e).__name__}: {e}"})
     return out
+
+
+# Lights that were offline when a scheduled look went out: name -> (step, theme).
+# They get it when they come back, e.g. when somebody flips the wall switch.
+missed: dict[str, tuple] = {}
+_tasks: set = set()
+
+
+def settle_later(steps, theme: str, delay: float = 8.0):
+    """Check a finished apply in the background and repair what did not land."""
+    t = asyncio.create_task(_settle(list(steps), theme, delay))
+    _tasks.add(t)
+    t.add_done_callback(_tasks.discard)
+
+
+async def _settle(steps, theme: str, delay: float):
+    """Read each light back and resend only what is wrong.
+
+    A wrong level gets a brightness command and nothing else, so the running
+    scene is not restarted. Any newer command, or a TV taking its light, wins.
+    """
+    from . import auth, tvs
+    stamp = {s.device: overrides.commanded_at(s.device) for s in steps}
+    todo, fixed, wrong, offline = {s.device: s for s in steps}, [], {}, []
+
+    def check():
+        wrong.clear()
+        with Govee() as g:
+            for name, s in list(todo.items()):
+                if overrides.commanded_at(name) != stamp[name] or tvs.holds(name):
+                    todo.pop(name)
+                    continue
+                try:
+                    st = g.state(s.sku, s.device_id)
+                except Exception as e:
+                    wrong[name] = f"{type(e).__name__}"
+                    continue
+                want_off = s.action == "power" and s.value is False
+                if not st.get("online"):
+                    todo.pop(name)
+                    if not want_off:
+                        offline.append(name)
+                        missed[name] = (s, theme)
+                    continue
+                on, br = st.get("powerSwitch") == 1, st.get("brightness")
+                if want_off and not on:
+                    todo.pop(name)
+                elif want_off:
+                    wrong[name] = "still on"
+                elif not on:
+                    wrong[name] = "still off"
+                elif s.brightness and br is not None and abs(br - int(s.brightness)) > 3:
+                    wrong[name] = f"at {br}%, wanted {int(s.brightness)}%"
+                else:
+                    todo.pop(name)
+
+    def repair():
+        with Govee() as g:
+            for name, why in list(wrong.items()):
+                s = todo.get(name)
+                if not s or overrides.commanded_at(name) != stamp[name]:
+                    continue
+                if why.startswith("at "):
+                    overrides.record_command(name)
+                    try:
+                        g.brightness(s.sku, s.device_id, int(s.brightness))
+                    except Exception:
+                        pass
+                else:
+                    _cloud_steps([s], True, theme)
+                stamp[name] = overrides.commanded_at(name)
+                fixed.append({"device": name, "was": why})
+
+    try:
+        for _ in range(3):
+            await asyncio.sleep(delay)
+            await run_in_threadpool(check)
+            if not wrong:
+                break
+            await run_in_threadpool(repair)
+        else:
+            await asyncio.sleep(delay)
+            await run_in_threadpool(check)
+        auth.audit(event="apply_settled", theme=theme, checked=len(steps),
+                   repaired=fixed, still_wrong=dict(wrong), offline=offline)
+    except Exception as e:
+        auth.audit(event="apply_settle_failed", error=f"{type(e).__name__}: {e}")
+
+
+async def catch_up(device: str, brightness: int | None = None) -> bool:
+    """This light just came back. Give it the look it missed, once."""
+    row = missed.pop(device, None)
+    if not row:
+        return False
+    s, theme = row
+    if brightness is not None:
+        s.brightness = brightness
+    from . import auth
+    out = await run_in_threadpool(_cloud_steps, [s], True, theme)
+    auth.audit(event="catch_up", device=device, theme=theme, brightness=s.brightness,
+               ok=all(r["ok"] for r in out))
+    return True
+
+
+async def level(pct: int, power_on: bool = True) -> dict:
+    """Every real light to one brightness (0 = off), without touching its scene.
+
+    Lights only: the fan's socket and the aroma diffuser are devices too, and the
+    dashboard's slider used to switch both on. Each light is read first, so one that
+    is unreachable is reported as that instead of as "changed", and one already lit
+    gets a brightness command and nothing else.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from . import nightdim
+    from .themes import Step
+    lights = [d for d in load_manifest()["devices"]
+              if not d["virtual"] and d.get("type") == "devices.types.light"]
+    entities = ha.entity_map()
+    out = {"ok": [], "left_off": [], "unreachable": [], "failed": []}
+    check = []
+
+    def note(name):
+        overrides.record_command(name)
+        nightdim.leave(name)            # a person chose this level just now
+        if not pct:
+            intent.clear(name)
+
+    def cloud(d):
+        name, entity = d["name"], entities.get(d["id"])
+        try:
+            with Govee() as g:
+                state = ha.state_of(entity) if entity else None
+                if state in ("on", "off"):
+                    on = state == "on"
+                else:
+                    st = g.state(d["sku"], d["id"])
+                    if not st.get("online"):
+                        return "unreachable", name
+                    on = st.get("powerSwitch") == 1
+                if not on and not (pct and power_on):
+                    return "left_off", name
+                note(name)
+                if not pct:
+                    if not (entity and ha.turn_off(entity)):
+                        g.power(d["sku"], d["id"], False)
+                elif not (entity and ha.turn_on(entity, pct)):
+                    if not on:
+                        g.power(d["sku"], d["id"], True)
+                    g.brightness(d["sku"], d["id"], pct)
+            check.append(Step(name, d["sku"], "cloud", "power", bool(pct), pct or None,
+                              "level"))
+            check[-1].device_id = d["id"]
+            return "ok", name
+        except Exception as e:
+            return "failed", f"{name}: {type(e).__name__}"
+
+    def all_cloud():
+        with ThreadPoolExecutor(4) as pool:
+            return list(pool.map(cloud, [d for d in lights if "ble" not in d["transports"]]))
+
+    async def all_ble():
+        rows = []
+        for d in (d for d in lights if "ble" in d["transports"]):
+            name = d["name"]
+            if ble_mod.recently_failed(d["address"]):
+                rows.append(("unreachable", name))
+                continue
+            try:
+                async with GoveeBLE(d["address"]) as light:
+                    on = bool((await light.state()).get("power"))
+                    if not on and not (pct and power_on):
+                        rows.append(("left_off", name))
+                        continue
+                    note(name)
+                    last = ble_mod.asserted(d["address"]) or {}
+                    if not pct:
+                        await light.power(False)
+                    else:
+                        if not on:
+                            await light.on(tuple(last["rgb"]) if last.get("rgb") else None)
+                        await light.brightness(pct)
+                ble_mod.note_success(d["address"])
+                ble_mod.note_asserted(d["address"], {**last, "power": bool(pct),
+                                      **({"brightness_pct": pct} if pct else {})})
+                rows.append(("ok", name))
+            except Exception as e:
+                ble_mod.note_failure(d["address"])
+                rows.append(("failed", f"{name}: {type(e).__name__}"))
+        return rows
+
+    a, b = await asyncio.gather(run_in_threadpool(all_cloud), all_ble())
+    for kind, name in a + b:
+        out[kind].append(name)
+    if check:
+        settle_later(check, f"all lights {pct}%", delay=5.0)
+    return {**out, "level": pct, "summary": {k: len(v) for k, v in out.items()}}
 
 
 async def run(res: Resolution, verify: bool = False, power_on: bool = True,
@@ -347,6 +541,14 @@ async def run(res: Resolution, verify: bool = False, power_on: bool = True,
             "via_ha": sum(1 for r in cloud_res if r.get("via") == "ha"),
         },
     }
+
+    # What was "left off" on purpose is not a miss. A look replaced by a newer
+    # one is not owed any more either.
+    left = {r["device"] for r in cloud_res if r.get("skipped")}
+    for s in cloud:
+        missed.pop(s.device, None)
+    if any(s.device not in left for s in cloud):
+        settle_later([s for s in cloud if s.device not in left], res.theme)
 
     if not verify:
         out["note"] = ("accepted by Govee, not confirmed delivered - offline "

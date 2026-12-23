@@ -25,6 +25,8 @@ import time
 from pathlib import Path
 from threading import Lock
 
+from . import atomic
+
 ROOT = Path(__file__).resolve().parent.parent
 STORE = ROOT / "config" / "overrides.json"
 
@@ -63,13 +65,18 @@ def _load():
 
 def _save():
     STORE.parent.mkdir(parents=True, exist_ok=True)
-    STORE.write_text(json.dumps({"holds": _holds}, indent=2), encoding="utf-8")
+    atomic.write_text(STORE, json.dumps({"holds": _holds}, indent=2), encoding="utf-8")
 
 
 def record_command(device: str):
     """lightd is about to drive this device. Call before the command goes out."""
     with _lock:
         _commanded[device] = time.time()
+
+
+def commanded_at(device: str) -> float:
+    """When lightd last sent this light anything; 0 if never."""
+    return _commanded.get(device, 0.0)
 
 
 def was_ours(device: str) -> bool:

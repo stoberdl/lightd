@@ -26,6 +26,8 @@ from threading import Lock
 
 import pyotp
 
+from . import atomic
+
 ROOT = Path(__file__).resolve().parent.parent
 SECRET_FILE = (ROOT / "secrets" / "totp.key" if os.name == "nt"
                else Path.home() / ".config" / "lightd" / "totp.key")
@@ -118,7 +120,7 @@ def _load_used() -> dict:
 
 def _save_used(used: dict):
     USED_FILE.parent.mkdir(parents=True, exist_ok=True)
-    USED_FILE.write_text(json.dumps(used), encoding="utf-8")
+    atomic.write_text(USED_FILE, json.dumps(used), encoding="utf-8")
 
 
 def verify(code: str | None) -> tuple[bool, str]:

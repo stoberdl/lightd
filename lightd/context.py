@@ -20,6 +20,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
 
+from . import atomic
+
 ROOT = Path(__file__).resolve().parent.parent
 STORE = ROOT / "config" / "context.json"
 
@@ -48,7 +50,7 @@ def load() -> dict:
 
 def _save(doc: dict):
     STORE.parent.mkdir(parents=True, exist_ok=True)
-    STORE.write_text(json.dumps(doc, indent=2, ensure_ascii=False),
+    atomic.write_text(STORE, json.dumps(doc, indent=2, ensure_ascii=False),
                      encoding="utf-8")
 
 

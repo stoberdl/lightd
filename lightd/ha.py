@@ -140,7 +140,22 @@ def _fetch_map() -> dict:
     return out
 
 
+def _lost(entity_id: str) -> bool:
+    """Home Assistant knows this light but cannot reach it."""
+    e = _states.get(entity_id)
+    return bool(e) and e.get("state") in ("unavailable", "unknown")
+
+
 def entity_map(force: bool = False) -> dict:
+    """Govee id -> entity, only for lights Home Assistant can drive right now."""
+    known = known_map(force)
+    seen = states() if known else {}
+    return {k: v for k, v in known.items()
+            if (seen.get(v) or {}).get("state") in ("on", "off")}
+
+
+def known_map(force: bool = False) -> dict:
+    """Every light Home Assistant has on file, reachable or not."""
     global _map, _map_at, _error
     if not configured():
         _error = "no HA token at secrets/ha.token"
@@ -181,7 +196,7 @@ def turn_on(entity_id: str, brightness_pct: int | None = None) -> bool:
     data: dict = {"entity_id": entity_id}
     if brightness_pct is not None:
         data["brightness_pct"] = max(1, min(100, int(brightness_pct)))
-    if _down():
+    if _down() or _lost(entity_id):
         return False       # the cloud path is the fallback; take it now
     try:
         r = httpx.post(f"{BASE}/api/services/light/turn_on",
@@ -202,7 +217,7 @@ def call_light(entity_id: str, data: dict) -> bool:
     obvious call, while colour and colour temperature reach the same fast local
     route instead of falling through to the cloud.
     """
-    if _down():
+    if _down() or _lost(entity_id):
         return False
     try:
         r = httpx.post(f"{BASE}/api/services/light/turn_on",
@@ -218,7 +233,7 @@ def call_light(entity_id: str, data: dict) -> bool:
 
 
 def turn_off(entity_id: str) -> bool:
-    if _down():
+    if _down() or _lost(entity_id):
         return False
     try:
         r = httpx.post(f"{BASE}/api/services/light/turn_off",
@@ -339,12 +354,13 @@ def call_service(domain: str, service: str, data: dict) -> dict:
 
 
 def summary() -> dict:
-    m = entity_map()
+    m = known_map()
     return {
         "configured": configured(),
         "reachable": _error is None and bool(m),
         "error": _error,
         "mapped_devices": len(m),
+        "drivable_devices": len(entity_map()),
         "entities": len(states()),
         "state_error": _states_error,
         "service_domains": sorted(SERVICE_DOMAINS),

@@ -141,7 +141,7 @@ def render(token_name: str, scopes: list[str], bound: str | None = None) -> str:
     add("")
     add(f"Active right now: **{plan['active_band']}** ({plan['now']}).")
     add("")
-    add(f"It applies at {', '.join(f'{h:02d}:00' for h in daycycle.APPLY_HOURS)}")
+    add(f"It applies at {', '.join(f'{h:02d}:00' for h in daycycle.apply_hours())}")
     add("and not at all overnight, and it does not switch dark lights on.")
     add("The night belongs to three separate automations instead: dim whatever")
     add("is lit to 1% at 23:00 on weeknights and midnight at weekends, and")

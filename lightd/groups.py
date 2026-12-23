@@ -15,6 +15,8 @@ import json
 from pathlib import Path
 from threading import Lock
 
+from . import atomic
+
 ROOT = Path(__file__).resolve().parent.parent
 STORE = ROOT / "config" / "groups.json"
 
@@ -49,7 +51,7 @@ def load() -> dict:
     with _lock:
         if not STORE.exists():
             STORE.parent.mkdir(parents=True, exist_ok=True)
-            STORE.write_text(json.dumps({"groups": DEFAULTS}, indent=2),
+            atomic.write_text(STORE, json.dumps({"groups": DEFAULTS}, indent=2),
                              encoding="utf-8")
             return dict(DEFAULTS)
         return json.loads(STORE.read_text(encoding="utf-8")).get("groups", {})
@@ -58,7 +60,7 @@ def load() -> dict:
 def save(groups: dict):
     with _lock:
         STORE.parent.mkdir(parents=True, exist_ok=True)
-        STORE.write_text(json.dumps({"groups": groups}, indent=2),
+        atomic.write_text(STORE, json.dumps({"groups": groups}, indent=2),
                          encoding="utf-8")
 
 
