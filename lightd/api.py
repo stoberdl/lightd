@@ -62,6 +62,24 @@ app = FastAPI(title="lightd", version="1.0", docs_url=None, redoc_url=None)
 _STARTED = time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
+def _code_on_disk() -> dict:
+    import hashlib
+    return {f.name: hashlib.sha256(f.read_bytes()).hexdigest()[:12]
+            for f in sorted(Path(__file__).resolve().parent.glob("*.py"))}
+
+
+# Taken once, as this process loads. Hashing on request described the files on
+# disk, so a stale process looked up to date - the one thing it had to catch.
+_LOADED = _code_on_disk()
+
+
+def _wants_on(value) -> bool:
+    """A power value as people write it: bool("off") is True, and lit the lamp."""
+    if isinstance(value, str):
+        return value.strip().lower() not in ("off", "false", "0", "no", "")
+    return bool(value)
+
+
 def _allowed(host: str) -> bool:
     try:
         ip = ipaddress.ip_address(host)
@@ -1106,7 +1124,7 @@ async def command(device_id: str, cmd: Command, hold: bool = False,
 
     # Switching a light off ends whatever it looked like; keeping the old scene
     # name against a dark lamp would be worse than saying nothing.
-    if cmd.action == "power" and not cmd.value:
+    if cmd.action == "power" and not _wants_on(cmd.value):
         intent.clear(dev["name"])
 
     instance_for_intent = _CMD_INSTANCE.get(cmd.action)
@@ -1169,7 +1187,7 @@ async def _ble_command(dev, cmd):
     async with GoveeBLE(dev["address"]) as light:
         from . import ble as ble_mod
         if cmd.action == "power":
-            if cmd.value in (False, 0, "0", "off"):
+            if not _wants_on(cmd.value):
                 await light.power(False)
             else:
                 # Back to the colour it was last given, never into whatever
@@ -1206,7 +1224,7 @@ def _lan_command(dev, cmd) -> bool:
         return False
     try:
         if cmd.action == "power":
-            lan.bus.power(dev["id"], bool(cmd.value))
+            lan.bus.power(dev["id"], _wants_on(cmd.value))
         elif cmd.action == "brightness":
             lan.bus.brightness(dev["id"], int(cmd.value))
         elif cmd.action == "color":
@@ -1228,7 +1246,7 @@ def _cloud_command(dev, cmd):
     _, scenes = load_catalog()
     with Govee() as g:
         if cmd.action == "power":
-            g.power(dev["sku"], dev["id"], bool(cmd.value))
+            g.power(dev["sku"], dev["id"], _wants_on(cmd.value))
         elif cmd.action == "brightness":
             g.brightness(dev["sku"], dev["id"], int(cmd.value))
         elif cmd.action == "color":
@@ -2688,12 +2706,10 @@ async def restart(request: Request, p: Principal = Depends(require("control"))):
 @app.get("/admin/version")
 def version(p: Principal = Depends(require("read"))):
     """Fingerprint the code actually running, so a stale process is obvious."""
-    import hashlib
-    here = Path(__file__).resolve().parent
-    files = {}
-    for f in sorted(here.glob("*.py")):
-        files[f.name] = hashlib.sha256(f.read_bytes()).hexdigest()[:12]
-    return {"started": _STARTED, "modules": files}
+    disk = _code_on_disk()
+    return {"started": _STARTED, "modules": _LOADED,
+            "changed_since_start": sorted(k for k in disk.keys() | _LOADED.keys()
+                                          if disk.get(k) != _LOADED.get(k))}
 
 
 @app.post("/automations/panic")

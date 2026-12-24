@@ -365,6 +365,23 @@ def _openmeteo_rows() -> list[dict]:
         return []
 
 
+def _current(rows: list[dict]) -> list[dict]:
+    """Without the hours that are already over, for when no newer answer came."""
+    from datetime import datetime, timezone
+    out = []
+    for row in rows:
+        try:
+            when = datetime.fromisoformat(str(row.get("datetime")))
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            if when.timestamp() <= time.time() - 3600:
+                continue
+        except ValueError:
+            pass
+        out.append(row)
+    return out
+
+
 def hourly(limit: int = 24) -> list[dict]:
     """The next `limit` forecast hours, trimmed to what a caller can draw.
 
@@ -388,7 +405,7 @@ def hourly(limit: int = 24) -> list[dict]:
         _hours_at = time.time()
     prob = probabilities()
     out = []
-    for row in _hours[:limit]:
+    for row in _current(_hours)[:limit]:
         try:
             temp = float(row["temperature"])
         except (KeyError, TypeError, ValueError):
@@ -772,17 +789,8 @@ def observed() -> dict:
         except Exception:
             continue
         text = (o.get("textDescription") or "").strip()
-        # Thunder is looked for before the sentence is required. A station can
-        # publish a coded report with no `textDescription` at all (KTZR and KMRT
-        # both do), and skipping it for that would throw away the one field that
-        # actually mentions the storm.
-        kind = _raw_thunder(o.get("rawMessage") or "")
-        if kind:
-            thunder_at, thunder_kind, thunder_mi = _better_thunder(
-                (thunder_at, thunder_kind, thunder_mi),
-                (sid, kind, _station_miles(sid)))
-        if not text:
-            continue
+        # Age first: a station stuck on an hours-old thunderstorm must not keep
+        # one overhead, and the thunder below is read before anything else is.
         age = None
         try:
             from datetime import datetime, timezone
@@ -793,6 +801,17 @@ def observed() -> dict:
         except Exception:
             pass
         if age is not None and age > OBS_STALE_MIN:
+            continue
+        # Thunder is looked for before the sentence is required. A station can
+        # publish a coded report with no `textDescription` at all (KTZR and KMRT
+        # both do), and skipping it for that would throw away the one field that
+        # actually mentions the storm.
+        kind = _raw_thunder(o.get("rawMessage") or "")
+        if kind:
+            thunder_at, thunder_kind, thunder_mi = _better_thunder(
+                (thunder_at, thunder_kind, thunder_mi),
+                (sid, kind, _station_miles(sid)))
+        if not text:
             continue
         clouds = [(l or {}).get("amount") or "" for l in (o.get("cloudLayers") or [])]
         wx = [(w or {}).get("weather") or "" for w in (o.get("presentWeather") or [])]
@@ -1051,7 +1070,7 @@ def _until_words(iso: str | None) -> str | None:
         if mins <= 0:
             return None
         if mins < 90:
-            return f"for {round(mins / 5) * 5:.0f} more min"
+            return f"for {max(5, round(mins / 5) * 5):.0f} more min"
         # Built by hand: the strip-leading-zero flag differs per platform.
         hour = local.hour % 12 or 12
         return f"until {hour}{local.strftime(':%M') if local.minute else ''}" \
@@ -1069,6 +1088,26 @@ def _mins_words(m: int) -> str:
     if m >= 55:
         return "about an hour"
     return f"{int(round(m / 5.0) * 5)} min"
+
+
+def _snow_likely(o: dict, minutes: int = 0) -> bool:
+    """Will what falls be snow? The 15-minute grid gives water, not its kind.
+
+    The forecast hour it falls in decides; failing that, a freezing station.
+    """
+    from datetime import datetime, timezone
+    at = time.time() + minutes * 60
+    for row in _hours:
+        try:
+            when = datetime.fromisoformat(str(row.get("datetime")))
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        if 0 <= at - when.timestamp() < 3600 and row.get("condition") in WET:
+            return row["condition"] in ("snowy", "snowy-rainy")
+    t = o.get("temp_c")
+    return t is not None and t <= 0.5
 
 
 def nowcast() -> dict:
@@ -1116,19 +1155,21 @@ def nowcast() -> dict:
     if wet_now:
         kind = "stopping" if stops_in is not None else "ongoing"
         heavy = cond == "pouring"
-        word = "Heavy rain" if heavy else ("Snow" if cond in
-                                           ("snowy", "snowy-rainy") else "Rain")
+        snow = cond in ("snowy", "snowy-rainy") or (cond not in WET and _snow_likely(o))
+        word = "Heavy rain" if heavy else "Snow" if snow else "Rain"
         headline = (f"{word} stopping in {_mins_words(stops_in)}"
                     if stops_in is not None else f"{word} for the next hour")
         detail = o.get("text")
     elif starts_in is not None:
         kind = "starting"
-        headline = f"Rain starting in {_mins_words(starts_in)}"
+        word = "Snow" if _snow_likely(o, starts_in) else "Rain"
+        headline = f"{word} starting in {_mins_words(starts_in)}"
         detail = (f"about {_mins_words(lasts)} of it" if lasts
                   else "expected to continue")
     else:
         headline = _phrase(cond, o.get("station_text") or "")
-        detail = "No rain for the next 2 hours" if ahead else None
+        detail = (f"No {'snow' if _snow_likely(o) else 'rain'} for the next 2 hours"
+                  if ahead else None)
 
     # Thunder that is real but not overhead gets said out loud rather than
     # silently repainting the sky - the mistake that put a thunderstorm on a
@@ -1143,7 +1184,7 @@ def nowcast() -> dict:
         # somebody glancing at the board needs to be told; the timing moves
         # down to the detail line, where it still gets said.
         kind = "thunder"
-        when = (f"rain stopping in {_mins_words(stops_in)}"
+        when = (f"{word.lower()} stopping in {_mins_words(stops_in)}"
                 if wet_now and stops_in is not None else None)
         detail = when or o.get("text") or detail
         headline = "Thunderstorm"

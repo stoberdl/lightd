@@ -207,14 +207,23 @@ def _functions() -> dict:
         # sensor.sun_next_setting is always the NEXT one, so the moment the sun
         # goes down it jumps to tomorrow evening and this never went negative -
         # which left after_sunset() permanently False and the night theme
-        # unreachable all evening. Anything over half a day out is tomorrow's.
-        if left > 12 * 60:
+        # unreachable all evening. The sun is down exactly when it rises again
+        # before it next sets; "over half a day out" got that wrong before dawn.
+        up = _sun_time("rising")
+        if up < t if up else left > 12 * 60:
             left -= 24 * 60
         return round(left, 1)
 
     def minutes_to_sunrise():
+        """Minutes until sunrise. Negative once the sun is up, until it sets."""
         t = _sun_time("rising")
-        return round((t - _now()).total_seconds() / 60, 1) if t else None
+        if not t:
+            return None
+        left = (t - _now()).total_seconds() / 60
+        down = _sun_time("setting")
+        if down < t if down else left > 14 * 60:
+            left -= 24 * 60
+        return round(left, 1)
 
     def after_sunset(offset_min=0):
         """True once the sun is down. after_sunset(-30) is 30 min early."""
