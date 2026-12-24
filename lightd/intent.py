@@ -18,6 +18,7 @@ issuing commands here besides a person at a wall switch.
 
 So this records intent, and `/live` reports it *as* intent - clearly separated
 from the observed fields - rather than letting a stale colour masquerade as
+
 a reading. A card can then say "Rainbow, set 4 minutes ago" instead of showing
 a confident and wrong hex.
 
@@ -33,6 +34,8 @@ import json
 import time
 from pathlib import Path
 from threading import Lock
+
+from . import atomic
 
 ROOT = Path(__file__).resolve().parent.parent
 STORE = ROOT / "config" / "intent.json"
@@ -58,7 +61,7 @@ def _load():
 def _save():
     try:
         STORE.parent.mkdir(parents=True, exist_ok=True)
-        STORE.write_text(json.dumps(_intent, indent=2), encoding="utf-8")
+        atomic.write_text(STORE, json.dumps(_intent, indent=2), encoding="utf-8")
     except Exception:
         pass        # a lost record is not worth failing a light command over
 

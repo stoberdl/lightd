@@ -22,6 +22,7 @@ immediately - see TRUSTED_ORIGINS in api.py. The caps below still cannot be
 raised by anyone.
 """
 
+import asyncio
 import json
 import uuid
 from datetime import datetime, time as dtime, timezone
@@ -32,6 +33,8 @@ from zoneinfo import ZoneInfo
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
+
+from . import atomic
 
 ROOT = Path(__file__).resolve().parent.parent
 STORE = ROOT / "config" / "automations.json"
@@ -79,8 +82,25 @@ def load() -> list[dict]:
 
 def save(items: list[dict]):
     STORE.parent.mkdir(parents=True, exist_ok=True)
-    STORE.write_text(json.dumps({"automations": items}, indent=2,
-                                ensure_ascii=False), encoding="utf-8")
+    # Written beside and swapped in, so a crash mid-write cannot lose the rules.
+    tmp = STORE.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"automations": items}, indent=2,
+                              ensure_ascii=False), encoding="utf-8")
+    tmp.replace(STORE)
+
+
+def _record(auto_id: str, **fields):
+    """Update one rule's bookkeeping against the file as it is now.
+
+    An action can take half a minute. Saving the list read before it started
+    undid any edit made meanwhile, such as switching the rule off.
+    """
+    items = load()
+    for it in items:
+        if it["id"] == auto_id:
+            it.update(fields)
+            save(items)
+            return
 
 
 # ----------------------------------------------------------------- validation
@@ -652,7 +672,7 @@ async def _check_transition(key: str, auto_id: str, spec: dict, entity: str,
     wait = int(spec.get("for_seconds", 0))
     if seen.get("armed") and now - seen["since"] >= wait:
         _watch[key]["armed"] = False
-        await _fire(auto_id, because={
+        _fire_soon(auto_id, {
             "entity": entity,
             "from": seen.get("previous"),
             "to": current,
@@ -660,26 +680,62 @@ async def _check_transition(key: str, auto_id: str, spec: dict, entity: str,
         })
 
 
+# Rules set off by a watcher run one after another, in order, but not inside the
+# watcher: an apply takes up to a minute and nothing was being watched meanwhile.
+_firing = asyncio.Lock()
+_running: set = set()
+
+
+def _fire_soon(auto_id: str, because: dict):
+    async def go():
+        async with _firing:
+            await _fire(auto_id, because=because)
+    t = asyncio.create_task(go())
+    _running.add(t)
+    t.add_done_callback(_running.discard)
+
+
+TV_OFF_AFTER = 60
+_tv_steady: dict[str, dict] = {}
+
+
+def _steady_tvs(tv_states: dict, now: float) -> dict:
+    out = {}
+    for entity, e in tv_states.items():
+        value = e.get("state")
+        seen = _tv_steady.setdefault(entity, {"value": value, "off_since": None})
+        if value == "on":
+            seen.update(value="on", off_since=None)
+        elif seen["value"] == "on":
+            seen["off_since"] = seen["off_since"] or now
+            if now - seen["off_since"] >= TV_OFF_AFTER:
+                seen.update(value=value, off_since=None)
+        else:
+            seen["value"] = value
+        out[entity] = {**e, "state": seen["value"]}
+    return out
+
+
 async def _poll_states():
     """One pass over every armed HA-backed trigger. Runs every POLL_SECONDS."""
     from . import ha, overrides, weather
 
     items = _state_tick_targets()
-    states = ha.states(force=True)
-    if not states:
-        return              # HA unreachable; try again next tick, fire nothing
+    states = await asyncio.to_thread(ha.states, True)
 
-    # TVs asked directly (tv.living_room etc.) - Cast in HA is no power sensor.
-    # See tvs.py. Asked every tick: tvwatch keeps DreamView on while a TV is on.
     from . import tvs, tvwatch
+    tv_states = {}
     try:
-        tv_states = await tvs.states(states)
-        states = {**states, **tv_states}
+        tv_states = await tvs.states(states or {})
         await tvwatch.tick(tv_states, _runner, TZNAME)
     except Exception:
         pass
-
     now = datetime.now(timezone.utc).timestamp()
+    tv_states = _steady_tvs(tv_states, now)
+    if not states:
+        # HA unreachable. The TVs are asked directly, so their rules still work.
+        items = [i for i in items if i["trigger"].get("entity") in tv_states]
+    states = {**states, **tv_states}
 
     # Weather is read on the same tick rather than on its own timer. It costs
     # nothing extra - it is already in the states payload - and it is what
@@ -732,7 +788,7 @@ def _note_manual_changes(states: dict, overrides):
     """Hold any light that changed without lightd having asked it to."""
     from . import ha, registry
 
-    entities = ha.entity_map()
+    entities = ha.known_map()
     if not entities:
         return
     by_entity = {}
@@ -743,7 +799,10 @@ def _note_manual_changes(states: dict, overrides):
 
     for entity, device in by_entity.items():
         e = states.get(entity)
-        if not e:
+        if not e or e.get("state") not in ("on", "off"):
+            # Out of reach. Whatever it looks like when it returns is news, not
+            # a person's change, so forget the old picture.
+            _last_light_state.pop(entity, None)
             continue
         # Brightness matters as much as power: setting a lamp to plain white
         # at 40% is exactly the override this has to notice.
@@ -779,7 +838,7 @@ def _observe(name: str, previous: str, current: str):
             "ts": _now(), "device": name, "from": previous, "to": current,
         })
         log["observations"] = log["observations"][-500:]
-        OBSERVATIONS.write_text(json.dumps(log, indent=2), encoding="utf-8")
+        atomic.write_text(OBSERVATIONS, json.dumps(log, indent=2), encoding="utf-8")
     except Exception:
         pass        # observation is a convenience; never let it break a tick
 
@@ -842,7 +901,7 @@ async def _poll_ble():
             continue                      # changed by hand; leave it be
 
         try:
-            async with ble_mod.radio:
+            if True:
                 async with GoveeBLE(addr) as light:
                     state = await light.state()
                     if not state:
@@ -897,15 +956,26 @@ async def _poll_devices():
     by_name = {d["name"]: d for d in registry.load()["devices"]}
     now = datetime.now(timezone.utc).timestamp()
 
-    with Govee() as g:
-        for name, watchers in wanted.items():
-            dev = by_name.get(name)
-            if not dev:
-                continue
-            try:
-                st = g.state(dev["sku"], dev["id"])
-            except Exception:
-                continue
+    def read_all():
+        from . import cloudstate
+        got = {}
+        with Govee() as g:
+            for name in wanted:
+                dev = by_name.get(name)
+                if not dev:
+                    continue
+                try:
+                    got[name] = g.state(dev["sku"], dev["id"])
+                    cloudstate.put(dev["id"], got[name])
+                except Exception:
+                    continue
+        return got
+
+    # In a thread: seven cloud reads in the event loop froze everything else.
+    readings = await asyncio.to_thread(read_all)
+    if True:
+        for name, st in readings.items():
+            watchers = wanted[name]
             # A bulb on a wall switch reports offline when the switch is off,
             # so "offline -> on" is the transition that means someone walked in
             # and flipped it. Modelling offline as a third state rather than as
@@ -923,9 +993,129 @@ async def _poll_devices():
             if seen is not None and seen != current:
                 _observe(name, seen, current)
 
+            if seen == "offline" and current == "on":
+                from . import nightdim
+                nightdim.forget(name)
+                if not watchers:        # a rule of its own beats the day's theme
+                    await _catch_up(name)
+
             for item in watchers:
                 await _check_transition(f"{item['id']}::{name}", item["id"],
                                         item["trigger"], name, current, now)
+
+
+_looking = asyncio.Lock()
+
+
+async def _poll_devices_once():
+    async with _looking:
+        await _poll_devices()
+
+
+async def _poll_presence():
+    """A bulb a rule waits for got its power back: ask the cloud now, not in two minutes."""
+    from . import groups, presence, registry
+    ids = {d["name"]: d["id"] for d in registry.load()["devices"]}
+    names = {n for i in _device_tick_targets() for n in groups.expand(i["trigger"]["device"])}
+    back = await presence.returned([ids[n] for n in names if n in ids])
+    if not back:
+        return
+    by_id = {v: k for k, v in ids.items()}
+    waiting = {by_id[i] for i in back}
+
+    async def look():
+        # The cloud learns of it a little after the network does.
+        for wait in (1, 3, 5, 8):
+            await asyncio.sleep(wait)
+            await _poll_devices_once()
+            if all(_observed.get(n) == "on" for n in waiting):
+                return
+    t = asyncio.create_task(look())
+    _running.add(t)
+    t.add_done_callback(_running.discard)
+
+
+async def _catch_up(name: str):
+    from . import apply, nightdim
+    now = datetime.now(ZoneInfo(TZNAME))
+    try:
+        await apply.catch_up(name, nightdim.LEVEL if nightdim.active(now) else None)
+    except Exception:
+        pass
+
+
+# ----------------------------------------------------------------- the night
+
+_ble_seen: dict[str, dict] = {}      # Bluetooth strip -> last reading
+_ble_next: dict[str, float] = {}
+BLE_NIGHT_SECONDS = 600
+
+
+async def _poll_night():
+    """Keep every lit light at 1% through the night. See nightdim.py."""
+    from . import apply, auth, cloudstate, ha, nightdim, registry, tvs
+    from .ble import GoveeBLE
+    from .cloud import Govee
+
+    now = datetime.now(ZoneInfo(TZNAME))
+    if not nightdim.active(now):
+        await nightdim.tick(now, {}, None, None)
+        return
+    lights = {d["name"]: d for d in registry.load()["devices"]
+              if not d["virtual"] and ("ble" in d["transports"]
+                                       or "brightness" in (d.get("capability_spec") or {}))}
+    entities, states = ha.entity_map(), ha.states()
+    cloud = [d for d in lights.values()
+             if "cloud" in d["transports"] and d["id"] not in entities]
+    await asyncio.to_thread(cloudstate.read, cloud, 110)
+
+    readings, clock = {}, datetime.now(timezone.utc).timestamp()
+    for name, d in lights.items():
+        if d["id"] in entities:
+            e = states.get(entities[d["id"]]) or {}
+            raw = (e.get("attributes") or {}).get("brightness")
+            readings[name] = {"power": {"on": True, "off": False}.get(e.get("state")),
+                              "brightness": round(int(raw) * 100 / 255) if raw is not None else None,
+                              "at": clock}
+        elif "ble" in d["transports"]:
+            if clock >= _ble_next.get(name, 0):
+                _ble_next[name] = clock + BLE_NIGHT_SECONDS
+                try:
+                    async with GoveeBLE(d["address"]) as light:
+                        st = await light.state()
+                    _ble_seen[name] = {"power": st.get("power"), "brightness": st.get("brightness_pct"),
+                                       "at": datetime.now(timezone.utc).timestamp()}
+                except Exception:
+                    _ble_seen.pop(name, None)
+            if name in _ble_seen:
+                readings[name] = _ble_seen[name]
+        else:
+            row = cloudstate.get(d["id"])
+            if row:
+                raw = row["raw"]
+                readings[name] = {"power": bool(raw.get("online")) and raw.get("powerSwitch") == 1,
+                                  "brightness": raw.get("brightness"),
+                                  "at": clock - row["age_seconds"]}
+
+    async def send(name, pct):
+        from . import overrides
+        d = lights[name]
+        overrides.record_command(name)
+        if "ble" in d["transports"]:
+            async with GoveeBLE(d["address"]) as light:
+                await light.brightness(pct)
+            _ble_next[name] = 0            # read it back on the next tick
+            return
+        if d["id"] in entities and await asyncio.to_thread(ha.turn_on, entities[d["id"]], pct):
+            return
+
+        def go():
+            with Govee() as g:
+                g.brightness(d["sku"], d["id"], pct)
+        await asyncio.to_thread(go)
+
+    for event in await nightdim.tick(now, readings, send, tvs.holds):
+        auth.audit(event="night_dim", **event)
 
 
 # ------------------------------------------------------------------ scheduling
@@ -965,10 +1155,9 @@ async def _fire(auto_id: str, because: dict | None = None):
     if not passed:
         from . import auth
         blocked = [d for d in detail if not d["passed"]]
-        item["last_run"] = _now()
-        item["last_result"] = {"ok": True, "skipped": "conditions not met",
-                               "blocked_by": blocked, "trigger": because}
-        save(items)
+        _record(auto_id, last_run=_now(),
+                last_result={"ok": True, "skipped": "conditions not met",
+                             "blocked_by": blocked, "trigger": because})
         auth.audit(event="automation_skipped", automation=auto_id,
                    name=item["name"], blocked_by=blocked, trigger=because)
         return
@@ -1015,7 +1204,9 @@ async def _fire(auto_id: str, because: dict | None = None):
         auth.audit(event="automation_fired", automation=auto_id,
                    name=item["name"], theme=chosen or action.get("theme"),
                    band=band, brightness=action.get("brightness"),
-                   trigger=because, summary=result.get("summary"))
+                   trigger=because, summary=result.get("summary"),
+                   failed=[(f"{r.get('device')}: {r.get('error') or r.get('why') or '?'}"[:160] if isinstance(r, dict)
+                            else str(r)[:160]) for r in (result.get("failed") or [])])
     except Exception as e:
         item["last_result"] = {"ok": False, "theme": chosen, "band": band,
                                "trigger": because,
@@ -1023,8 +1214,10 @@ async def _fire(auto_id: str, because: dict | None = None):
         auth.audit(event="automation_failed", automation=auto_id,
                    name=item["name"], theme=chosen, band=band,
                    trigger=because, error=f"{type(e).__name__}: {e}")
-    item["last_run"] = _now()
-    save(items)
+    done = {"last_run": _now(), "last_result": item["last_result"]}
+    if "cursor" in item:
+        done["cursor"] = item["cursor"]
+    _record(auto_id, **done)
 
 
 def _sync():
@@ -1073,9 +1266,15 @@ def start(runner):
                        id="__watch", replace_existing=True,
                        max_instances=1, coalesce=True)
     # The slow watcher, for Govee devices Home Assistant cannot see.
-    _scheduler.add_job(_poll_devices,
+    _scheduler.add_job(_poll_devices_once,
                        IntervalTrigger(seconds=DEVICE_POLL_SECONDS),
                        id="__watch_devices", replace_existing=True,
+                       max_instances=1, coalesce=True)
+    _scheduler.add_job(_poll_presence, IntervalTrigger(seconds=3),
+                       id="__presence", replace_existing=True,
+                       max_instances=1, coalesce=True)
+    _scheduler.add_job(_poll_night, IntervalTrigger(seconds=20),
+                       id="__night", replace_existing=True,
                        max_instances=1, coalesce=True)
     # The slowest watcher: Bluetooth strips that lost their theme to a physical
     # power cycle. max_instances=1 matters more here than anywhere else - a

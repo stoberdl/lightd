@@ -5,11 +5,13 @@ functional at noon, warm and dim late - and how bright they should be. Both
 live in config/daycycle.yaml so they can be tuned without touching code.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import yaml
+
+from . import atomic
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "config" / "daycycle.yaml"
@@ -63,7 +65,7 @@ def save_bands(doc: dict):
             header.append(line)
     body = yaml.dump(doc, Dumper=_Dumper, sort_keys=False,
                      allow_unicode=True, default_flow_style=False)
-    CONFIG.write_text("\n".join(header).rstrip() + "\n\n" + body,
+    atomic.write_text(CONFIG, "\n".join(header).rstrip() + "\n\n" + body,
                       encoding="utf-8")
 
 
@@ -116,7 +118,10 @@ def pick(cursor: int = 0, now: datetime | None = None,
                        if b["name"] == band["name"]), 0)
     # Offset by the band so consecutive bands on the same day do not all land
     # on the same entry of their (often overlapping) theme lists.
-    index = (now.timetuple().tm_yday + band_index) % len(themes)
+    # The day is the one the band began on: at 1am it is still last evening's theme.
+    # Lights handed back by a TV after midnight used to get the next day's.
+    began = now - timedelta(days=1) if minute_of_day < start else now
+    index = (began.timetuple().tm_yday + band_index) % len(themes)
 
     return {
         "band": band["name"],
@@ -133,10 +138,19 @@ def pick(cursor: int = 0, now: datetime | None = None,
     }
 
 
-# The hours the "Time of day" automation actually fires. Kept here so the
-# published schedule shows the six moments the lights really change rather
-# than 24 rows implying hourly churn - the thing this pace change removed.
-APPLY_HOURS = [7, 10, 13, 16, 19, 22]
+def apply_hours() -> list[int]:
+    """The hours the "Time of day" automation really fires, read from the rule
+    itself. This used to be a list kept here by hand, and it still said six
+    times a day weeks after the rule had gone down to two."""
+    from . import automations
+    hours: set[int] = set()
+    for a in automations.load():
+        t = a.get("trigger") or {}
+        if (a.get("action") or {}).get("type") == "timeofday" and t.get("type") == "cron" \
+                and a.get("enabled") and a.get("status") == "approved":
+            h = t.get("hour")
+            hours |= {int(x) for x in (h if isinstance(h, list) else [h]) if str(x).isdigit()}
+    return sorted(hours) or [7, 16]
 
 
 def schedule(tzname: str = "America/New_York",
@@ -146,7 +160,7 @@ def schedule(tzname: str = "America/New_York",
     from datetime import date
     today = date.today()
     rows = []
-    for hour in (hours if hours is not None else APPLY_HOURS):
+    for hour in (hours if hours is not None else apply_hours()):
         moment = datetime(today.year, today.month, today.day, hour, 0,
                           tzinfo=ZoneInfo(tzname))
         choice = pick(now=moment, tzname=tzname)
@@ -162,8 +176,8 @@ def describe(tzname: str = "America/New_York") -> dict:
     return {
         "now": now.strftime("%Y-%m-%d %H:%M %Z"),
         "active_band": active["name"],
-        "applies_at": [f"{h:02d}:00" for h in APPLY_HOURS],
-        "pace": "every 3 hours, and not at all overnight",
+        "applies_at": [f"{h:02d}:00" for h in apply_hours()],
+        "pace": "at the hours in applies_at, and not at all overnight",
         "bands": [
             {
                 "name": b["name"],
