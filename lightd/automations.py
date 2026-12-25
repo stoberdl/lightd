@@ -1141,6 +1141,19 @@ def _trigger_for(spec: dict):
     raise ValueError(spec["type"])
 
 
+def _bedroom_skip(because: dict | None) -> list:
+    """Bedroom lights an unattended theme must leave alone; see config/bedroom_only.json.
+
+    The bedroom TV coming on is the one trigger that means someone is in there."""
+    if "bedroom_tv" in str((because or {}).get("entity")) or (because or {}).get("entity") == "tv.bedroom":
+        return []
+    try:
+        path = Path(__file__).resolve().parent.parent / "config" / "bedroom_only.json"
+        return list(json.loads(path.read_text(encoding="utf-8"))["devices"])
+    except Exception:
+        return ["Kitchen light 2", "TV Light Bars"]
+
+
 async def _fire(auto_id: str, because: dict | None = None):
     items = load()
     item = next((i for i in items if i["id"] == auto_id), None)
@@ -1187,6 +1200,9 @@ async def _fire(auto_id: str, because: dict | None = None):
                   "power_on": action.get("power_on",
                                          choice.get("power_on", False)),
                   "off": choice.get("off")}
+
+    if action["type"] == "theme":
+        action = {**action, "skip": _bedroom_skip(because)}
 
     action = substitute(action, because)
 

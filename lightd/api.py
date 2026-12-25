@@ -1472,11 +1472,11 @@ async def _run_action(action: dict) -> dict:
         # own level, which is what makes the same theme work at noon and 2am.
         # power_on defaults to False for anything running unattended: a
         # schedule restyles a room, it does not decide the room is occupied.
-        return await applier.run(
-            themes.resolve(action["theme"], action.get("brightness"),
-                           action.get("off")),
-            power_on=bool(action.get("power_on", False)),
-        )
+        res = themes.resolve(action["theme"], action.get("brightness"),
+                             action.get("off"))
+        skip = set(action.get("skip") or [])
+        res.steps = [s for s in res.steps if s.device not in skip]
+        return await applier.run(res, power_on=bool(action.get("power_on", False)))
 
     if action["type"] == "command":
         # A group name expands to its devices, so one automation can address
