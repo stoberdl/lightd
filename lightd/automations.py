@@ -1036,7 +1036,9 @@ async def _poll_presence():
 
 
 async def _catch_up(name: str):
-    from . import apply, nightdim
+    from . import apply, away, nightdim
+    if away.active():
+        return                  # the lights are off because nobody is home
     now = datetime.now(ZoneInfo(TZNAME))
     try:
         await apply.catch_up(name, nightdim.LEVEL if nightdim.active(now) else None)
@@ -1158,6 +1160,17 @@ async def _fire(auto_id: str, because: dict | None = None):
     items = load()
     item = next((i for i in items if i["id"] == auto_id), None)
     if not item or item["status"] != "approved" or not item["enabled"]:
+        return
+
+    # Nobody home: the clock may not switch lights on in an empty apartment. Coming
+    # back applies the day's theme (away.py). A TV or wall switch still counts, since
+    # that means a person.
+    from . import away
+    if item["trigger"].get("type") in ("cron", "sun", "interval") \
+            and item["action"].get("type") != "flag" and away.active():
+        from . import auth
+        _record(auto_id, last_run=_now(), last_result={"ok": True, "skipped": "nobody home"})
+        auth.audit(event="automation_skipped", automation=auto_id, name=item["name"], why="nobody home")
         return
 
     # Conditions gate the action, not the trigger: the automation still counts
@@ -1288,6 +1301,10 @@ def start(runner):
                        max_instances=1, coalesce=True)
     _scheduler.add_job(_poll_presence, IntervalTrigger(seconds=3),
                        id="__presence", replace_existing=True,
+                       max_instances=1, coalesce=True)
+    from . import away
+    _scheduler.add_job(away.tick, IntervalTrigger(seconds=away.TICK), args=[_runner, TZNAME],
+                       id="__away", replace_existing=True,
                        max_instances=1, coalesce=True)
     _scheduler.add_job(_poll_night, IntervalTrigger(seconds=20),
                        id="__night", replace_existing=True,

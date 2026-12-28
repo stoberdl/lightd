@@ -2703,6 +2703,16 @@ async def restart(request: Request, p: Principal = Depends(require("control"))):
             "note": "the supervisor brings lightd back within ~60s"}
 
 
+@app.get("/away")
+def away_status(p: Principal = Depends(require("read"))):
+    """Is the owner's phone home, and what the lights do about it. See away.py."""
+    from . import away
+    st = away.state()
+    return {"enabled": bool(away.config().get("enabled")), "home": st.get("home"),
+            "seen_seconds_ago": round(time.time() - st["seen"]) if st.get("seen") else None,
+            "dog_lamp_on": bool(st.get("dog"))}
+
+
 @app.get("/admin/version")
 def version(p: Principal = Depends(require("read"))):
     """Fingerprint the code actually running, so a stale process is obvious."""

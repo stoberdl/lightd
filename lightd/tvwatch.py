@@ -63,7 +63,13 @@ async def tick(tv_states: dict, runner, tzname: str):
             # A first sighting of "off" does nothing: whatever the lights are
             # doing was not caused by this TV.
             await _dreamview(entity, tv, False, runner, settled)
-            await _follow_theme(entity, tv, tzname)
+            from . import away
+            if away.active():       # nobody home: its lights go off like the rest
+                steps = [{"type": "command", "device": d, "action": "power", "value": False}
+                         for d in tv.get("holds") or [] if d not in away._bedroom()]
+                await runner({"type": "sequence", "steps": steps})
+            else:
+                await _follow_theme(entity, tv, tzname)
 
 
 async def _dreamview(entity, tv, on: bool, runner, previous):
