@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import bedroom_guard  # noqa: E402,F401  (never the two bedroom lights)
 from lightd.ble import CTL_UUID, GoveeBLE, packet  # noqa: E402
 
 ADDR = sys.argv[1] if len(sys.argv) > 1 else "AA:BB:CC:B6:EF:7F"

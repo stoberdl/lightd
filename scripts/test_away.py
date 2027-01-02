@@ -56,7 +56,7 @@ class Away(unittest.TestCase):
     def test_clock_rules_wait_but_tv_rules_and_flags_run(self):
         away.state()["home"] = False
         def item(t, a): return {"id": "i", "name": "n", "status": "approved", "enabled": True, "conditions": [], "trigger": {"type": t}, "action": a}
-        cmd = {"type": "command", "device": "Couch light", "action": "power", "value": True}
+        cmd = {"type": "command", "device": "Kitchen strip", "action": "power", "value": True}
         for it, runs in ((item("cron", cmd), 0), (item("state", cmd), 1), (item("cron", {"type": "flag", "name": "x"}), 1)):
             self.sent.clear()
             with mock.patch.object(automations, "load", lambda: [it]), mock.patch.object(automations, "_record", lambda *a, **k: None), \

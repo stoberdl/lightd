@@ -20,7 +20,7 @@ match:
   - Cloudy Day
 
 overrides:
-  Couch light: {color: [110, 180, 255]}
+  Kitchen strip: {color: [110, 180, 255]}
   Kitchen Top Lights: {color: [110, 180, 255]}
 
 fallback:

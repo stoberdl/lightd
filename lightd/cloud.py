@@ -6,8 +6,10 @@ discovered in production.
 """
 
 import json
+import threading
 import time
 import uuid
+from collections import deque
 from pathlib import Path
 
 import httpx
@@ -17,24 +19,46 @@ from .secrets import govee_api_key
 BASE = "https://openapi.api.govee.com/router/api/v1"
 DATA = Path(__file__).resolve().parent.parent / "data"
 
-ACCOUNT_MIN_GAP = 1 / 8.0   # 8/s, comfortably under the documented 12/s
-DEVICE_MIN_GAP = 0.6        # 0.6s, comfortably under the documented 2/s
+CONTROL_PER_SECOND = 10     # documented 12
+READ_PER_SECOND = 15
+DEVICE_PER_SECOND = 2       # documented 2
+
+_lock = threading.Lock()
+_sent: dict[str, deque] = {}
+_shared: httpx.Client | None = None
+
+
+def _take(now: float, limits) -> float:
+    """Reserve a place in every (key, count) window. Returns when to send."""
+    with _lock:
+        at = now
+        for key, count in limits:
+            row = _sent.setdefault(key, deque(maxlen=count))
+            if len(row) == count:
+                at = max(at, row[0] + 1.02)
+        for key, _ in limits:
+            _sent[key].append(at)
+        return at
+
+
+def _client() -> httpx.Client:
+    global _shared
+    with _lock:
+        if _shared is None:
+            _shared = httpx.Client(
+                headers={"Govee-API-Key": govee_api_key(), "Content-Type": "application/json"},
+                timeout=httpx.Timeout(10, connect=4),
+                limits=httpx.Limits(max_connections=24, max_keepalive_connections=12, keepalive_expiry=50),
+            )
+        return _shared
 
 
 class Govee:
     def __init__(self):
-        self._client = httpx.Client(
-            headers={
-                "Govee-API-Key": govee_api_key(),
-                "Content-Type": "application/json",
-            },
-            timeout=30,
-        )
-        self._last_account = 0.0
-        self._last_device: dict[str, float] = {}
+        self._client = _client()
 
     def close(self):
-        self._client.close()
+        pass                        # the connections are shared, and kept
 
     def __enter__(self):
         return self
@@ -42,23 +66,24 @@ class Govee:
     def __exit__(self, *exc):
         self.close()
 
-    def _wait(self, device: str):
+    def _wait(self, device: str, path: str):
         now = time.monotonic()
-        due = max(
-            self._last_account + ACCOUNT_MIN_GAP,
-            self._last_device.get(device, 0.0) + DEVICE_MIN_GAP,
-        )
+        limits = ([("read", READ_PER_SECOND)] if path.endswith("/state") else
+                  [("control", CONTROL_PER_SECOND), (device, DEVICE_PER_SECOND)])
+        due = _take(now, limits)
         if due > now:
             time.sleep(due - now)
-        stamp = time.monotonic()
-        self._last_account = stamp
-        self._last_device[device] = stamp
 
     def _post(self, path: str, payload: dict, device: str, attempts: int = 3):
         body = {"requestId": str(uuid.uuid4()), "payload": payload}
         for attempt in range(attempts):
-            self._wait(device)
-            r = self._client.post(f"{BASE}{path}", json=body)
+            self._wait(device, path)
+            try:
+                r = self._client.post(f"{BASE}{path}", json=body)
+            except httpx.TransportError:
+                if attempt:
+                    raise
+                continue            # a kept connection the far end had closed; every command is safe to repeat
             if r.status_code == 429:
                 # Back off and retry; the limiter above should make this rare.
                 time.sleep(1.5 * (attempt + 1))
@@ -104,7 +129,20 @@ class Govee:
         )
 
 
+_catalog: tuple = (None, None)
+
+
 def load_catalog():
+    """Parsed once, and again only when a file changes: it was re-read for every command."""
+    global _catalog
+    stamp = tuple((DATA / f).stat().st_mtime_ns if (DATA / f).exists() else 0
+                  for f in ("devices.json", "scenes.json", "ble_scenes.json"))
+    if _catalog[0] != stamp:
+        _catalog = (stamp, _read_catalog())
+    return _catalog[1]
+
+
+def _read_catalog():
     devices = json.loads((DATA / "devices.json").read_text(encoding="utf-8"))
     scenes = json.loads((DATA / "scenes.json").read_text(encoding="utf-8"))
     return devices, with_ble_scenes(scenes)

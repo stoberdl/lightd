@@ -6,6 +6,7 @@ Usage: python ble_probe.py AA:BB:CC:B6:EF:7F
 import asyncio
 import sys
 
+import bedroom_guard  # noqa: E402,F401  (never the two bedroom lights)
 from bleak import BleakClient
 
 ADDR = sys.argv[1] if len(sys.argv) > 1 else "AA:BB:CC:B6:EF:7F"

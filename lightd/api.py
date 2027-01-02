@@ -20,6 +20,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from . import apply as applier
+from . import turns
 from . import (auth, automations, briefing, caps, cloudstate, context,
                daycycle, expr, flags, groups, ha, intent, lan, overrides,
                registry, themes, twofactor, weather)
@@ -117,6 +118,7 @@ def require(*needed: str):
     """Dependency factory: authenticate, rate limit, and check scopes."""
 
     def dep(
+        request: Request,
         authorization: str = Header(default=""),
         x_actor: str | None = Header(default=None),
     ) -> Principal:
@@ -126,7 +128,7 @@ def require(*needed: str):
         if not token:
             auth.audit(event="bad_token", actor=x_actor)
             raise HTTPException(401, "invalid token")
-        if not auth.rate_ok(token["name"]):
+        if not auth.rate_ok(token["name"], reading=request.method == "GET"):
             auth.audit(event="rate_limited", token=token["name"], actor=x_actor)
             raise HTTPException(429, "rate limit exceeded")
         missing = set(needed) - set(token["scopes"])
@@ -373,6 +375,12 @@ def _with_intent(row: dict) -> dict:
     substitute; the honest move is to label the field rather than dress up a
     stale number as live.
     """
+    # What was asked for since this reading was taken. The reading catches up; until
+    # then showing it would draw the old state back over the tap.
+    if row.get("online") is not False:
+        wish = turns.pending(row["device"], time.time() - row.get("age_seconds", 0))
+        if any(row.get(k) != v for k, v in wish.items()):
+            row.update(wish, pending=True, live=True)
     want = intent.get(row["device"])
     row["intent"] = want
     if not row.get("power"):
@@ -414,8 +422,10 @@ def live(p: Principal = Depends(require("read"))):
         if d["virtual"]:
             continue
 
+        # The light's own word, seconds old, beats everything else.
+        st = lan.bus.state(d["id"])
         entity = entities.get(d["id"])
-        e = ha_states.get(entity) if entity else None
+        e = ha_states.get(entity) if entity and not st else None
         if e:
             attrs = e.get("attributes") or {}
             raw = attrs.get("brightness")
@@ -437,7 +447,7 @@ def live(p: Principal = Depends(require("read"))):
         # reporting them as state-unknown said "nothing is on" about an
         # apartment that was fully lit.
         cs = cloudstate.get(d["id"])
-        if cs and not e:
+        if cs and not e and not st:
             raw = cs["raw"]
             # Govee answers for a device that is not there, with whatever it
             # last knew - the same trap as a 200 on an apply. So an offline
@@ -465,7 +475,6 @@ def live(p: Principal = Depends(require("read"))):
             }))
             continue
 
-        st = lan.bus.state(d["id"]) if "lan" in d["transports"] else None
         if st:
             c = st.get("color") or {}
             out.append(_with_intent({
@@ -1058,6 +1067,7 @@ async def device_capability(device_id: str, cmd: CapabilityCommand,
         value = found["value"]
 
     transport = caps.route(dev, cmd.instance)
+    part, turn = _claim(dev["name"], cmd.instance, cmd.value)
 
     # Record what this will make the light look like. Home Assistant cannot
     # see a scene at all, so without this nothing anywhere knows.
@@ -1075,7 +1085,7 @@ async def device_capability(device_id: str, cmd: CapabilityCommand,
         _note("ble")
         return await _ble_command(
             dev, Command(action=_BLE_VERB.get(cmd.instance, cmd.instance),
-                         value=cmd.value)
+                         value=cmd.value), part, turn
         )
     if transport == "ha" and await run_in_threadpool(caps.via_ha, dev, cmd.instance, value):
         _note("ha")
@@ -1086,11 +1096,12 @@ async def device_capability(device_id: str, cmd: CapabilityCommand,
             return caps.apply_cloud(g, dev, cmd.instance, value)
 
     try:
-        await run_in_threadpool(_do)
+        via = await run_in_threadpool(_drive, dev, cmd.instance, value, part, turn, _do)
     except Exception as e:
         raise HTTPException(502, f"{type(e).__name__}: {e}")
-    _note("cloud")
-    return {"ok": True, "transport": "cloud", "instance": cmd.instance}
+    if via != "superseded":
+        _note(via)
+    return {"ok": True, "transport": via, "instance": cmd.instance}
 
 
 # The BLE strips predate the capability model and speak three verbs.
@@ -1141,9 +1152,10 @@ async def command(device_id: str, cmd: Command, hold: bool = False,
                     and isinstance(cmd.value, (int, float)) else None),
         )
 
+    part, turn = _claim(dev["name"], cmd.action, cmd.value)
     if "ble" in dev["transports"]:
         _note("ble")
-        return await _ble_command(dev, cmd)
+        return await _ble_command(dev, cmd, part, turn)
 
     # Home Assistant first. This endpoint used to skip straight past it to the
     # cloud, which made the most latency-sensitive thing in the whole system -
@@ -1160,17 +1172,16 @@ async def command(device_id: str, cmd: Command, hold: bool = False,
         except caps.CapabilityError:
             pass            # device cannot express it that way; fall through
 
-    if _lan_command(dev, cmd):
-        _note("lan")
-        return {"ok": True, "transport": "lan"}
     try:
-        out = await run_in_threadpool(_cloud_command, dev, cmd)
+        via = await run_in_threadpool(_drive, dev, cmd.action, cmd.value, part, turn,
+                                      lambda: _cloud_command(dev, cmd))
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(502, f"{type(e).__name__}: {e}")
-    _note("cloud")
-    return out
+    if via != "superseded":
+        _note(via)
+    return {"ok": True, "transport": via}
 
 
 # The five friendly verbs, mapped to the Govee capability each one drives.
@@ -1183,7 +1194,19 @@ _CMD_INSTANCE = {
 }
 
 
-async def _ble_command(dev, cmd):
+_strip_lanes: dict[str, asyncio.Lock] = {}
+
+
+async def _ble_command(dev, cmd, part=None, turn=None):
+    # Checked before connecting: each connection costs a second or two, and a dragged
+    # slider queues a dozen commands of which only the last still matters.
+    async with _strip_lanes.setdefault(dev["address"], asyncio.Lock()):
+        if part and not turns.owns(dev["name"], part, turn):
+            return {"ok": True, "transport": "superseded"}
+        return await _ble_send(dev, cmd)
+
+
+async def _ble_send(dev, cmd):
     async with GoveeBLE(dev["address"]) as light:
         from . import ble as ble_mod
         if cmd.action == "power":
@@ -1211,35 +1234,56 @@ async def _ble_command(dev, cmd):
                 400, f"{cmd.action!r} unsupported over BLE; "
                      "this device does power, brightness and kelvin only"
             )
-        return {"ok": True, "transport": "ble", "state": await light.state()}
+        return {"ok": True, "transport": "ble"}
 
 
-def _lan_command(dev, cmd) -> bool:
-    """Try the fast path. Returns False if this device/action can't use it.
+_PART = {"power": "power", "powerSwitch": "power", "brightness": "level", "color": "look", "rgb": "look",
+         "colorRgb": "look", "kelvin": "look", "colorTemperatureK": "look", "scene": "look", "lightScene": "look",
+         "diyScene": "look", "snapshot": "look", "musicMode": "look", "segmentedColorRgb": "look"}
 
-    Scenes are deliberately absent: they exist only in the cloud API, so a
-    scene always costs a round-trip and there is nothing to be done about it.
-    """
-    if not lan.bus.has(dev["id"]):
-        return False
-    try:
-        if cmd.action == "power":
-            lan.bus.power(dev["id"], _wants_on(cmd.value))
-        elif cmd.action == "brightness":
-            lan.bus.brightness(dev["id"], int(cmd.value))
-        elif cmd.action == "color":
-            v = cmd.value
-            r, g, b = ((v >> 16) & 255, (v >> 8) & 255, v & 255) \
-                if isinstance(v, int) else (int(v[0]), int(v[1]), int(v[2]))
-            lan.bus.color(dev["id"], r, g, b)
-        elif cmd.action == "kelvin":
-            lan.bus.kelvin(dev["id"], int(cmd.value))
-        else:
-            return False
-    except Exception:
-        return False        # fall through to cloud rather than fail the request
-    lan.bus.refresh(dev["id"])
-    return True
+
+def _claim(name: str, verb: str, value) -> tuple[str | None, int | None]:
+    """Mark this as the newest wish for that part of the light. Call when the request arrives."""
+    part = _PART.get(verb)
+    if not part:
+        return None, None
+    value = _wants_on(value) if part == "power" else int(value) if part == "level" else str(value)[:60]
+    return part, turns.claim({name: {part: value}})
+
+
+def _near(dev, verb: str, value) -> str | None:
+    """Direct Wi-Fi, confirmed by the light - or Bluetooth for the strips whose colour needs it."""
+    rgb = None
+    if verb in ("color", "rgb", "colorRgb"):
+        rgb = [(value >> 16) & 255, (value >> 8) & 255, value & 255] if isinstance(value, int) \
+            else [int(x) for x in value]
+    want = {"power": {"power": _wants_on(value)}, "powerSwitch": {"power": _wants_on(value)},
+            "brightness": {"pct": value}, "kelvin": {"kelvin": value}, "colorTemperatureK": {"kelvin": value},
+            }.get(verb) or ({"rgb": rgb} if rgb else None)
+    if not want or dev.get("virtual"):
+        return None
+    if lan.bus.put(dev["id"], **{k: int(v) if k in ("pct", "kelvin") else v for k, v in want.items()}):
+        return "lan"
+    if dev["sku"] in applier.IGNORES_CLOUD_COLOUR and (rgb or "kelvin" in want):
+        from . import ble as ble_mod
+        from .themes import Step
+        step = Step(dev["name"], dev["sku"], "cloud", "color", rgb)
+        step.device_id = dev["id"]
+        if applier._colour_by_ble(step, rgb or list(ble_mod.kelvin_rgb(int(value)))):
+            return "ble"
+    return None
+
+
+def _drive(dev, verb: str, value, part, turn, other) -> str:
+    """Runs in a thread. Waits its turn for this light, then sends only if still the newest."""
+    with turns.lane(dev["name"]):
+        if part and not turns.owns(dev["name"], part, turn):
+            return "superseded"
+        via = _near(dev, verb, value)
+        if via:
+            return via
+        other()
+        return "cloud"
 
 
 def _cloud_command(dev, cmd):
@@ -1381,7 +1425,7 @@ class NewAutomation(BaseModel):
     )
     action: dict = Field(
         description="{'type':'theme','theme':'fall'} | "
-                    "{'type':'command','device':'Couch light',"
+                    "{'type':'command','device':'Kitchen strip',"
                     "'action':'brightness','value':40} | "
                     "{'type':'ha','service':'switch.turn_off',"
                     "'entity':'switch.fan'} | "
@@ -1486,13 +1530,17 @@ async def _run_action(action: dict) -> dict:
             dev = _find(name)
             cmd = Command(action=action["action"], value=action.get("value"))
             overrides.record_command(dev["name"])
+            part, turn = _claim(dev["name"], cmd.action, cmd.value)
             try:
                 if "ble" in dev["transports"]:
                     out.append({"device": name,
-                                "result": await _ble_command(dev, cmd)})
+                                "result": await _ble_command(dev, cmd, part, turn)})
                 else:
-                    out.append({"device": name, "result": await
-                                run_in_threadpool(_cloud_command, dev, cmd)})
+                    # Steps of a sequence are never skipped: an off that is followed by
+                    # an on is often there to be seen (DreamView's off, wait, on).
+                    via = await run_in_threadpool(_drive, dev, cmd.action, cmd.value, None, None,
+                                                  lambda: _cloud_command(dev, cmd))
+                    out.append({"device": name, "result": {"ok": True, "transport": via}})
             except Exception as e:
                 out.append({"device": name, "error": f"{type(e).__name__}: {e}"})
         if len(out) == 1 and "error" not in out[0]:
@@ -1554,8 +1602,9 @@ async def _dim_lit(pct: int, only: list[str] | None = None) -> dict:
                 left_off.append(d["name"])
                 continue
             overrides.record_command(d["name"])
-            await run_in_threadpool(_cloud_command, d,
-                                    Command(action="brightness", value=pct))
+            part, turn = _claim(d["name"], "brightness", pct)
+            await run_in_threadpool(_drive, d, "brightness", pct, part, turn,
+                                    lambda: _cloud_command(d, Command(action="brightness", value=pct)))
             dimmed.append({"device": d["name"], "via": "cloud"})
         except Exception as e:
             failed.append({"device": d["name"], "error": f"{type(e).__name__}: {e}"})
@@ -1579,6 +1628,7 @@ def _without_ha(devices: list[dict]) -> list[dict]:
 
 @app.on_event("startup")
 async def _startup():
+    applier._main_loop = asyncio.get_running_loop()
     automations.start(_run_action)
 
     # Fast path. If port 4002 is taken (the Govee Desktop app grabs it) this
@@ -2696,6 +2746,8 @@ async def restart(request: Request, p: Principal = Depends(require("control"))):
 
     async def _bye():
         await asyncio.sleep(0.5)      # let this response flush first
+        from . import lazyfile
+        lazyfile.flush()              # _exit skips everything else that would save
         os._exit(0)                   # supervisor notices and restarts us
 
     asyncio.create_task(_bye())

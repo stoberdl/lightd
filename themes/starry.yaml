@@ -5,7 +5,7 @@ brightness: 35
 match:
 - Starry Sky
 overrides:
-  Couch light: {color: [40, 40, 180]}
+  Kitchen strip: {color: [40, 40, 180]}
 
 fallback:
   color: [40, 40, 180]   # plain theme colour - no flashing scenes

@@ -22,7 +22,7 @@ overrides:
   Bedroom Lamp: {color: [255, 110, 15]}
   Table Lamp: {color: [255, 120, 20]}
   Table Lamp living room: {color: [255, 120, 20]}
-  Couch light: {color: [230, 55, 5]}
+  Kitchen strip: {color: [230, 55, 5]}
   Kitchen Top Lights: {color: [255, 95, 10]}
   Bookcase light: {color: [255, 110, 15]}
   Living Room TV Backlig: {color: [255, 90, 5]}

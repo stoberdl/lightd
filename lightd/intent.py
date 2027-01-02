@@ -35,7 +35,7 @@ import time
 from pathlib import Path
 from threading import Lock
 
-from . import atomic
+from . import atomic, lazyfile
 
 ROOT = Path(__file__).resolve().parent.parent
 STORE = ROOT / "config" / "intent.json"
@@ -61,7 +61,8 @@ def _load():
 def _save():
     try:
         STORE.parent.mkdir(parents=True, exist_ok=True)
-        atomic.write_text(STORE, json.dumps(_intent, indent=2), encoding="utf-8")
+        text = json.dumps(_intent, indent=2)
+        lazyfile.soon("intent", lambda: atomic.write_text(STORE, text, encoding="utf-8"))
     except Exception:
         pass        # a lost record is not worth failing a light command over
 
@@ -101,7 +102,7 @@ def note(device: str, instance: str, *, label: str = "", theme: str = "",
             "stale": False,
             # A scene is invisible to Home Assistant; a colour set over HA is
             # not. This is what tells a client whether to trust the reading.
-            "readable": instance in HA_OBSERVABLE and transport == "ha",
+            "readable": instance in HA_OBSERVABLE and transport in ("ha", "lan"),
         }
         _save()
 

@@ -11,6 +11,7 @@ import json
 import sys
 from pathlib import Path
 
+import bedroom_guard  # noqa: E402,F401  (never the two bedroom lights)
 import httpx
 
 BASE = "http://127.0.0.1:8787"

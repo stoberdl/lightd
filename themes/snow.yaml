@@ -18,7 +18,7 @@ overrides:
   Table Lamp: Winter                      # calm light blue
   Table Lamp living room: Snow flake
   Kitchen Top Lights: Winter              # calm cyan-blue
-  Couch light: {color: [150, 200, 255]}   # its snow scenes drift; plain ice blue
+  Kitchen strip: {color: [150, 200, 255]}   # its snow scenes drift; plain ice blue
   TV Light Bars: {color: [170, 210, 255]}   # camera can't see it; plain ice colour, never a scene that might flash
   Bookcase light: {color: [170, 210, 255]}   # camera can't see it; plain ice colour, never a scene that might flash
   Kitchen light 1: {color: [170, 210, 255]}   # camera can't see it; plain ice colour, never a scene that might flash

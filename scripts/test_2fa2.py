@@ -9,6 +9,7 @@ import sys
 import time
 from pathlib import Path
 
+import bedroom_guard  # noqa: E402,F401  (never the two bedroom lights)
 import httpx
 import pyotp
 

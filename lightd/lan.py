@@ -27,26 +27,19 @@ import json
 import socket
 import threading
 import time
+from pathlib import Path
 
-# DISABLED, deliberately.
-#
-# Govee's LAN API serves one controller at a time. Home Assistant's
-# govee_light_local integration now owns these devices and reaches seven of
-# them - three more than this bus ever managed - at the same 20-80 ms. Two
-# controllers competing for the same devices just means whoever asked last
-# wins, and the devices stopped answering this host entirely once HA claimed
-# them.
-#
-# So the split is: Home Assistant owns power, brightness and colour over LAN;
-# lightd owns scenes, themes and the day cycle, which are cloud-only and have
-# no local equivalent. Set this True only if the HA integration is removed.
-LAN_ENABLED = False
+from . import lazyfile
+
+LAN_ENABLED = True
 
 CMD_PORT = 4003
 REPLY_PORT = 4002
 
 POLL_INTERVAL = 5.0        # seconds between status sweeps
 STALE_AFTER = 30.0         # a device unheard from this long is not "live"
+LOOK_AGAIN = 600.0         # how often to sweep for lights that are new, moved or back
+STORE = Path(__file__).resolve().parent.parent / "data" / "lan.json"     # light id -> address
 
 
 class LanUnavailable(Exception):
@@ -63,6 +56,7 @@ class LanBus:
         self._found: dict[str, dict] = {}       # device id -> discovery reply
         self._ip_by_device: dict[str, str] = {}  # govee device id -> ip
         self._stop = threading.Event()
+        self._news = threading.Condition()       # told whenever any light reports
         self._thread: threading.Thread | None = None
         self.error: str | None = None
 
@@ -92,9 +86,11 @@ class LanBus:
                           "Basic light control belongs there; lightd keeps "
                           "scenes and themes.")
             return False
-        self._ip_by_device = {
-            d["id"]: d["lan_ip"] for d in devices if d.get("lan_ip")
-        }
+        try:
+            self._ip_by_device = json.loads(STORE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self._ip_by_device = {}
+        self._ip_by_device.update({d["id"]: d["lan_ip"] for d in devices if d.get("lan_ip")})
         try:
             self._sock = self._bind()
             self.error = None
@@ -105,7 +101,15 @@ class LanBus:
         self._thread = threading.Thread(target=self._run, daemon=True,
                                         name="lan-bus")
         self._thread.start()
+        threading.Thread(target=self._keep_looking, daemon=True, name="lan-look").start()
         return True
+
+    def _keep_looking(self):
+        while not self._stop.wait(2.0 if not self._found else LOOK_AGAIN):
+            try:
+                self.discover(wait=3.0)
+            except Exception:
+                pass
 
     def stop(self):
         self._stop.set()
@@ -145,7 +149,9 @@ class LanBus:
             cmd = msg.get("cmd")
             data = msg.get("data", {})
             if cmd == "devStatus":
-                self._state[addr[0]] = {**data, "_seen": time.time()}
+                with self._news:
+                    self._state[addr[0]] = {**data, "_seen": time.time()}
+                    self._news.notify_all()
             elif cmd == "scan" and data.get("device"):
                 # discovery reply - remember it so the manifest can be rebuilt
                 # without opening a second socket on port 4002, which would
@@ -155,6 +161,14 @@ class LanBus:
                     "sku": data.get("sku"),
                     "_seen": time.time(),
                 }
+                ip = data.get("ip", addr[0])
+                if self._ip_by_device.get(data["device"]) != ip:
+                    self._ip_by_device = {**self._ip_by_device, data["device"]: ip}
+                    lazyfile.soon("lan", self._remember)
+
+    def _remember(self):
+        from . import atomic
+        atomic.write_text(STORE, json.dumps(self._ip_by_device, indent=1), encoding="utf-8")
 
     # -- public ------------------------------------------------------------
 
@@ -189,6 +203,77 @@ class LanBus:
             "color": {"r": 0, "g": 0, "b": 0},
             "colorTemInKelvin": int(k)}}})
 
+    def read(self, device_id: str, wait: float = 0.35) -> dict | None:
+        """Ask the light itself, now. None if it does not answer in time."""
+        ip = self._ip_by_device.get(device_id)
+        if not self._sock or not ip:
+            return None
+        asked = time.time()
+        for _ in range(2):
+            self._send(ip, {"msg": {"cmd": "devStatus", "data": {}}})
+            end = time.time() + wait / 2
+            with self._news:
+                while time.time() < end:
+                    st = self._state.get(ip)
+                    if st and st["_seen"] >= asked:
+                        return st
+                    self._news.wait(max(0.0, end - time.time()))
+        return None
+
+    def put(self, device_id: str, *, power=None, pct=None, rgb=None, kelvin=None,
+            wait: float = 1.0) -> bool:
+        """Set this and have the light confirm it. False means use another way.
+
+        UDP is not acknowledged, so sending proves nothing: each round sends only what
+        the light does not report yet, then asks it again.
+        """
+        ip = self._ip_by_device.get(device_id)
+        if not self._sock or not ip:
+            return False
+
+        def wrong(st):
+            c, out = st.get("color") or {}, []
+            if power is not None and bool(st.get("onOff")) != bool(power):
+                out.append("power")
+            if rgb is not None and [c.get(k) for k in "rgb"] != [int(x) for x in rgb]:
+                out.append("rgb")
+            if kelvin is not None and abs((st.get("colorTemInKelvin") or 0) - int(kelvin)) > 60:
+                out.append("kelvin")
+            if pct is not None and abs((st.get("brightness") or 0) - int(pct)) > 1:
+                out.append("pct")
+            return out
+
+        st = self.read(device_id)
+        if st is None:
+            return False
+        # A colour is always sent once: a light playing a scene still reports its last
+        # plain colour, so "already right" cannot be believed for colour.
+        todo = wrong(st)
+        if rgb is not None and "rgb" not in todo:
+            todo.append("rgb")
+        if kelvin is not None and "kelvin" not in todo:
+            todo.append("kelvin")
+        end = time.time() + wait
+        while todo:
+            if "power" in todo:
+                self.power(device_id, bool(power))
+            if "rgb" in todo:
+                self.color(device_id, *rgb)
+            if "kelvin" in todo:
+                self.kelvin(device_id, kelvin)
+            if "pct" in todo:
+                self.brightness(device_id, pct)
+            resend = time.time() + 0.4
+            while time.time() < resend:
+                time.sleep(0.05)
+                st = self.read(device_id, wait=0.25)
+                todo = wrong(st) if st else todo
+                if not todo:
+                    return True
+            if time.time() > end:
+                return False
+        return True
+
     def refresh(self, device_id: str):
         """Ask one device to report now, rather than waiting for the sweep."""
         ip = self._ip_by_device.get(device_id)
@@ -205,19 +290,28 @@ class LanBus:
         if not self._sock:
             raise LanUnavailable(self.error or "LAN bus not running")
         scan = {"msg": {"cmd": "scan", "data": {"account_topic": "reserve"}}}
-        for i in range(1, 255):
-            try:
-                self._send(f"{subnet}.{i}", scan)
-            except Exception:
-                pass
+        data = json.dumps(scan).encode()
+        known = list(self._ip_by_device.values())
+        rest = [ip for ip in (f"{subnet}.{i}" for i in range(1, 255)) if ip not in known]
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as ask:
+            ask.setblocking(False)
+            for ip in known + rest:
+                for _ in range(40):
+                    try:
+                        ask.sendto(data, (ip, CMD_PORT - 2))
+                        break
+                    except BlockingIOError:
+                        time.sleep(0.1)
+                    except OSError:
+                        break
+                time.sleep(0.004)
         time.sleep(wait)            # the receive loop files replies into _found
         return dict(self._found)
 
     def adopt(self, devices: list[dict]):
         """Update the device->ip map after a manifest rebuild."""
-        self._ip_by_device = {
-            d["id"]: d["lan_ip"] for d in devices if d.get("lan_ip")
-        }
+        self._ip_by_device = {**self._ip_by_device,
+                              **{d["id"]: d["lan_ip"] for d in devices if d.get("lan_ip")}}
 
     def summary(self) -> dict:
         live = sum(1 for ip in self._ip_by_device.values()

@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import bedroom_guard  # noqa: E402,F401  (never the two bedroom lights)
 from lightd.cloud import Govee, load_catalog  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent

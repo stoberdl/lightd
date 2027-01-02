@@ -28,6 +28,7 @@ SCOPES = ("read", "control", "theme:apply", "automation:write")
 # Per-token sliding window, so a runaway agent annoys the lights, not the API.
 RATE_WINDOW = 60.0
 RATE_MAX = 120
+READ_MAX = 600     # counted apart: the page's polling used to eat the taps' share (143 refusals, Dec 2026)
 
 _lock = Lock()
 _hits: dict[str, list[float]] = {}
@@ -105,11 +106,12 @@ def identify(presented: str) -> dict | None:
     return found
 
 
-def rate_ok(name: str) -> bool:
+def rate_ok(name: str, reading: bool = False) -> bool:
+    name, most = (name + " reads", READ_MAX) if reading else (name, RATE_MAX)
     now = time.monotonic()
     with _lock:
         hits = [h for h in _hits.get(name, []) if now - h < RATE_WINDOW]
-        if len(hits) >= RATE_MAX:
+        if len(hits) >= most:
             _hits[name] = hits
             return False
         hits.append(now)

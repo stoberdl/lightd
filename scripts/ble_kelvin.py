@@ -7,6 +7,7 @@ Usage: python ble_kelvin.py AA:BB:CC:C1:32:F9
 import asyncio
 import sys
 
+import bedroom_guard  # noqa: E402,F401  (never the two bedroom lights)
 from bleak import BleakClient
 
 CTL = "00010203-0405-0607-0809-0a0b0c0d2b11"

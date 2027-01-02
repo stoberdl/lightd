@@ -43,7 +43,7 @@ from pathlib import Path
 
 from bleak import BleakClient
 
-from . import atomic
+from . import atomic, lazyfile
 
 ROOT = Path(__file__).resolve().parent.parent
 STORE = ROOT / "data" / "ble_asserted.json"
@@ -131,8 +131,10 @@ def frame(head: int, cmd: int, *payload: int) -> bytes:
 # together. Fail fast instead, and stop retrying a device that just failed.
 CONNECT_TIMEOUT = 8.0
 FAILURE_COOLDOWN = 120.0
+LONGEST_COOLDOWN = 1800.0       # a strip with no power for days costs the radio 8 s twice an hour, not every tap
 
 _recent_failures: dict[str, float] = {}
+_streak: dict[str, int] = {}
 
 
 def recently_failed(address: str) -> bool:
@@ -141,11 +143,13 @@ def recently_failed(address: str) -> bool:
 
 
 def note_failure(address: str):
-    _recent_failures[address] = time.time() + FAILURE_COOLDOWN
+    n = _streak[address] = _streak.get(address, 0) + 1
+    _recent_failures[address] = time.time() + min(LONGEST_COOLDOWN, FAILURE_COOLDOWN * 2 ** (n - 1))
 
 
 def note_success(address: str):
     _recent_failures.pop(address, None)
+    _streak.pop(address, None)
 
 
 # ------------------------------------------------------- the physical switch
@@ -169,6 +173,7 @@ DEFAULT_ON = {"power": True, "brightness_pct": 100, "kelvin": 4000}
 # One radio, and a connection takes seconds. Applies and the watcher must never
 # reach for it at the same time, or both pay a timeout and one of them loses.
 radio = asyncio.Lock()
+_hanging_up: set = set()
 
 _asserted: dict[str, dict] = {}
 _asserted_loaded = False
@@ -196,7 +201,8 @@ def note_asserted(address: str, state: dict):
     _asserted[address] = {k: v for k, v in state.items() if v is not None}
     try:
         STORE.parent.mkdir(parents=True, exist_ok=True)
-        atomic.write_text(STORE, json.dumps(_asserted, indent=2), encoding="utf-8")
+        text = json.dumps(_asserted, indent=2)
+        lazyfile.soon("ble", lambda: atomic.write_text(STORE, text, encoding="utf-8"))
     except OSError:
         pass
 
@@ -247,12 +253,18 @@ class GoveeBLE:
 
     def __init__(self, address: str, timeout: float = CONNECT_TIMEOUT):
         self.address = address
-        self._timeout = timeout
+        self._timeout = min(timeout, 5.0) if _streak.get(address) else timeout
         self._client: BleakClient | None = None
         self._replies: list[bytes] = []
 
     async def __aenter__(self):
+        asked = time.time()
         await radio.acquire()
+        # Whoever held the radio may just have found this light missing. Waiting in the
+        # same queue only to wait out the same 8 s again is how 2 taps took 28 s.
+        if _recent_failures.get(self.address, 0) > asked + FAILURE_COOLDOWN - 1:
+            radio.release()
+            raise TimeoutError("not answering over Bluetooth")
         try:
             self._client = BleakClient(self.address, timeout=self._timeout)
             await self._client.connect()
@@ -268,11 +280,19 @@ class GoveeBLE:
         return self
 
     async def __aexit__(self, *exc):
-        try:
-            if self._client and self._client.is_connected:
-                await self._client.disconnect()
-        finally:
-            radio.release()
+        # Hanging up takes about two seconds and nobody needs to watch. The radio is
+        # still only passed on once it is done.
+        async def hang_up():
+            try:
+                if self._client and self._client.is_connected:
+                    await asyncio.wait_for(self._client.disconnect(), 10)
+            except Exception:
+                pass
+            finally:
+                radio.release()
+        t = asyncio.create_task(hang_up())
+        _hanging_up.add(t)
+        t.add_done_callback(_hanging_up.discard)
 
     async def _send(self, f: bytes):
         await self._client.write_gatt_char(CTL_UUID, f, response=False)
@@ -297,6 +317,10 @@ class GoveeBLE:
     async def rgb(self, r: int, g: int, b: int):
         await self._send(frame(SET, CMD_COLOR, MODE_RGB, 0x01, r, g, b,
                                0, 0, 0, 0, 0, 0xFF, 0x7F))
+
+    async def plain_rgb(self, r: int, g: int, b: int):
+        """Whole-strip colour for H6159: it has no segments, and ignores the cloud's colour."""
+        await self._send(frame(SET, CMD_COLOR, 0x0D, r, g, b))
 
     async def kelvin(self, k: int):
         r, g, bl = kelvin_rgb(k)

@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import bedroom_guard  # noqa: E402,F401  (never the two bedroom lights)
 from lightd.ble import GoveeBLE  # noqa: E402
 from lightd.cloud import Govee  # noqa: E402
 

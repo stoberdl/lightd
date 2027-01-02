@@ -7,6 +7,7 @@ GVH..., Govee_H..., ihoment_H..., Minger_H...
 import asyncio
 import re
 
+import bedroom_guard  # noqa: E402,F401  (never the two bedroom lights)
 from bleak import BleakScanner
 
 GOVEE = re.compile(r"^(gvh|govee|ihoment|minger)", re.I)

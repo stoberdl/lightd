@@ -7,7 +7,7 @@ match:
 - Fire & Blood
 overrides:
   Living Room TV Backlig: {color: [255, 70, 0]}
-  Couch light: {color: [255, 70, 0]}
+  Kitchen strip: {color: [255, 70, 0]}
   Floor Lamp: Christmas
   Table Lamp: Christmas Wreath
   Table Lamp living room: Christmas Wreath

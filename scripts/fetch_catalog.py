@@ -10,6 +10,7 @@ import time
 import uuid
 from pathlib import Path
 
+import bedroom_guard  # noqa: E402,F401  (never the two bedroom lights)
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -45,6 +46,12 @@ def main():
         r = client.get(f"{BASE}/user/devices", timeout=30)
         r.raise_for_status()
         devices = r.json()["data"]
+        try:                                # lights we call something else than the Govee app does
+            ours = json.loads((DATA.parent / "config" / "names.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            ours = {}
+        for d in devices:
+            d["deviceName"] = ours.get(d["device"], d["deviceName"])
         (DATA / "devices.json").write_text(
             json.dumps(devices, indent=2, ensure_ascii=False), encoding="utf-8"
         )

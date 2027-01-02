@@ -1055,7 +1055,7 @@ BLE_NIGHT_SECONDS = 600
 
 async def _poll_night():
     """Keep every lit light at 1% through the night. See nightdim.py."""
-    from . import apply, auth, cloudstate, ha, nightdim, registry, tvs
+    from . import auth, cloudstate, ha, lan, nightdim, registry, turns, tvs
     from .ble import GoveeBLE
     from .cloud import Govee
 
@@ -1073,7 +1073,11 @@ async def _poll_night():
 
     readings, clock = {}, datetime.now(timezone.utc).timestamp()
     for name, d in lights.items():
-        if d["id"] in entities:
+        near = lan.bus.state(d["id"])
+        if near:
+            readings[name] = {"power": bool(near.get("onOff")), "brightness": near.get("brightness"),
+                              "at": near["_seen"]}
+        elif d["id"] in entities:
             e = states.get(entities[d["id"]]) or {}
             raw = (e.get("attributes") or {}).get("brightness")
             readings[name] = {"power": {"on": True, "off": False}.get(e.get("state")),
@@ -1103,6 +1107,7 @@ async def _poll_night():
         from . import overrides
         d = lights[name]
         overrides.record_command(name)
+        turn = turns.claim({name: {"level": pct}})
         if "ble" in d["transports"]:
             async with GoveeBLE(d["address"]) as light:
                 await light.brightness(pct)
@@ -1112,8 +1117,9 @@ async def _poll_night():
             return
 
         def go():
-            with Govee() as g:
-                g.brightness(d["sku"], d["id"], pct)
+            with turns.lane(name), Govee() as g:
+                if turns.owns(name, "level", turn) and not lan.bus.put(d["id"], pct=pct):
+                    g.brightness(d["sku"], d["id"], pct)
         await asyncio.to_thread(go)
 
     for event in await nightdim.tick(now, readings, send, tvs.holds):

@@ -128,7 +128,7 @@ def sweep(devices) -> int:
 def _loop(load_devices):
     # A short wait first, so this never delays startup and so the HA poller has
     # had a chance to prove it is working before we decide it is not.
-    time.sleep(20)
+    time.sleep(4)
     while True:
         try:
             todo = _needed(load_devices()) if _needed else []

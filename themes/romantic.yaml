@@ -6,7 +6,7 @@ match:
 - Romantic
 overrides:
   Kitchen Top Lights: Sunset Glow
-  Couch light: Sunset Glow
+  Kitchen strip: Sunset Glow
 
 fallback:
   color: [255, 40, 100]   # plain theme colour - no flashing scenes
