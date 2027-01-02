@@ -1,6 +1,6 @@
 # lightd
 
-One local API for every light in the house. It talks to Govee lights over their cloud, the local network and Bluetooth, and to Home Assistant, and picks whichever works. I build it with Claude.
+One local API for every light in the house. It talks to Govee lights over their cloud, the local network and Bluetooth, and to Home Assistant, and picks whichever works.
 
 - **Themes:** "candlelight" or "ocean" becomes the best matching scene each light actually has (`themes/`).
 - **Automations:** time, sunset, weather and conditions written as small expressions (`lightd/expr.py`).
